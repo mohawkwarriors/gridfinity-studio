@@ -1,5 +1,7 @@
 export type AppMode = 'single' | 'multi';
 
+export type WorkflowStep = 'plan' | 'configure' | 'export';
+
 export type HeightSystem = 'trycer' | 'standard';
 
 export type HeightPreset = 'full' | 'half';
@@ -27,6 +29,67 @@ export type CellCoord = [number, number];
 
 export type DrawerDrawTool = 'paint' | 'rect';
 
+export type DrawerLayer = 0 | 1;
+
+export type BaseplateStyle = 'skeleton' | 'solid';
+
+export type SpacerAlignment = 'centered' | 'corner';
+
+export interface BaseplateConfig {
+  enabled: boolean;
+  style: BaseplateStyle;
+  includeSpacers: boolean;
+  spacerAlignment: SpacerAlignment;
+  includeInPlates: boolean;
+}
+
+export type LabelMode = 'embossed' | 'flat';
+
+export type LabelAlign = 'center' | 'left';
+
+export interface LabelStyleConfig {
+  mode: LabelMode;
+  align: LabelAlign;
+  fontSizeMm: number;      // 4.0..7.0 mm nominal cap height
+  embossHeightMm: number;  // 0.3..0.5 mm (safe for stacking lip clearance)
+  shelfFull: boolean;      // Uniform shelf span (wall-to-wall vs centered tab)
+  /** Split 3D embossed labels into a contrasting AMS filament slot in Bambu Studio .3mf exports */
+  amsMultiColor: boolean;
+  /** Preferred AMS filament hex color for embossed label text (e.g. #FFFFFF or #1E2024) */
+  amsLabelColor: string;
+}
+
+export interface BaseplateTileSpec {
+  id: string;
+  label: string;
+  originCol: number;
+  originRow: number;
+  cols: number;
+  rows: number;
+  widthMm: number;
+  depthMm: number;
+  outerNorth: boolean;
+  outerSouth: boolean;
+  outerEast: boolean;
+  outerWest: boolean;
+}
+
+export type SpacerEdge = 'west' | 'east' | 'north' | 'south';
+
+export interface SpacerStripSpec {
+  id: string;
+  label: string;
+  edge: SpacerEdge;
+  segmentIndex: number;
+  segmentCount: number;
+  widthMm: number;   // X extent in drawer coordinates
+  depthMm: number;   // Y extent in drawer coordinates
+  heightMm: number;  // Z height matching baseplate
+  /** World XY center in drawer coordinates (where grid spans [0..cols*42, 0..rows*42]) */
+  drawerCenterX: number;
+  drawerCenterY: number;
+}
+
 export interface BinConfig {
   id: string;
   name: string;
@@ -48,11 +111,13 @@ export interface BinConfig {
   floorScoopFull: boolean; // True = wall-to-wall touching both ends; false = organically tapered inset
   labelShelf: boolean;     // Back (+Y) overhanging label tab (auto-skips if north wall notched)
   labelShelfFull: boolean; // True = wall-to-wall touching both ends; false = centered organic tab
+  labelText: string;       // Optional uniform bin label text (3D embossed + 1:1 printable SVG sheet)
   quantity: number;        // Multi-bin mode quantity for plate/individual export
   color: string;           // Preview filament swatch color
   // Optional 2D drawer placement (in Gridfinity grid cells, 0-based)
   drawerX: number | null;
   drawerY: number | null;
+  drawerLayer: DrawerLayer; // 0 = Bottom layer, 1 = Top stacked layer
 }
 
 export type DrawerUnit = 'mm' | 'in';
@@ -61,6 +126,7 @@ export type AutofillStrategy = 'balanced' | 'large' | 'compact';
 
 export interface ProjectState {
   mode: AppMode;
+  workflowStep: WorkflowStep;
   heightSystem: HeightSystem;
   previewMode: PreviewMode;
   bedPresetId: BedPresetId;
@@ -73,6 +139,10 @@ export interface ProjectState {
   drawerUnit: DrawerUnit;
   drawTool: DrawerDrawTool;
   autofillStrategy: AutofillStrategy;
+  activeLayer: DrawerLayer;
+  explodeLayers: boolean;
+  baseplate: BaseplateConfig;
+  labelStyle: LabelStyleConfig;
   selectedBinId: string;
   singleBin: BinConfig;
   bins: BinConfig[];
@@ -125,4 +195,34 @@ export interface PackedPlate {
 export interface PackResult {
   plates: PackedPlate[];
   oversized: Array<{ bin: BinConfig; width: number; depth: number }>;
+}
+
+export type ProjectPartKind = 'bin' | 'baseplate' | 'spacer';
+
+export interface PlacedProjectItem {
+  kind: ProjectPartKind;
+  id: string;
+  label: string;
+  color: string;
+  instanceIndex: number;
+  bin?: BinConfig;
+  tile?: BaseplateTileSpec;
+  spacer?: SpacerStripSpec;
+  x: number;
+  y: number;
+  width: number;
+  depth: number;
+  rotated: boolean;
+}
+
+export interface PackedProjectPlate {
+  plateIndex: number;
+  bed: BedPreset;
+  items: PlacedProjectItem[];
+  utilization: number;
+}
+
+export interface ProjectPackResult {
+  plates: PackedProjectPlate[];
+  oversized: Array<{ kind: ProjectPartKind; label: string; width: number; depth: number }>;
 }

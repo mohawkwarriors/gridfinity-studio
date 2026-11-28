@@ -1,8 +1,10 @@
 import {
+  DEFAULT_LABEL_STYLE,
   GF,
   computeBinHeights,
   computeOuterFootprint,
 } from './constants';
+import { generateLabelTextMesh, type LabelShelfDeckBounds } from './labelEngine';
 import {
   cellKey,
   fillInteriorHoles,
@@ -15,6 +17,7 @@ import type {
   BinMetrics,
   CellCoord,
   HeightSystem,
+  LabelStyleConfig,
   NotchSides,
   TriangleMesh,
 } from './types';
@@ -232,11 +235,22 @@ function smootherstep(t: number): number {
   return c * c * c * (c * (6 * c - 15) + 10);
 }
 
+/** Minimum straight wall length (mm) eligible for a side notch (suppresses 1-unit ~34 mm walls; allows 2+ unit >= 76 mm walls). */
+export const MIN_NOTCH_STRAIGHT_LEN = 50.0;
+/** Fixed straight-wall corner shoulder (mm past the 3.75 mm outer corner fillet) so notches align identically across 2×..7× bins. */
+export const UNIFORM_NOTCH_SHOULDER = 10.0;
+/** Uniform maximum S-curve slope width (mm) so Full- and Half-height notch slopes align across all 2×..7× bin lengths. */
+export const UNIFORM_MAX_NOTCH_SLOPE_W = 24.0;
+
 /**
  * Evaluates side notch drop, stacking-lip taper factor, and comfort-rim rounding
  * at position `u` along a straight wall of length `straightLen`.
  * Uses C² quintic smootherstep with an integrated lip fade-out for one continuous,
  * organic S-curve silhouette with zero stair-stepping or jagged transitions.
+ *
+ * Walls shorter than 2 Gridfinity units (`straightLen < MIN_NOTCH_STRAIGHT_LEN`) are never notched.
+ * All 2+ unit walls share an identical fixed corner shoulder and uniform S-curve slope width
+ * measured from the outer bin edge so adjacent bins of different lengths align cleanly.
  */
 export function evaluateNotchProfile(
   u: number,
@@ -246,17 +260,15 @@ export function evaluateNotchProfile(
   stackable: boolean,
 ): { zRim: number; lipAlpha: number; notchRound: number } {
   const defaultLip = stackable ? 1.0 : 0.0;
-  if (!hasNotch) {
+  if (!hasNotch || straightLen < MIN_NOTCH_STRAIGHT_LEN) {
     return { zRim: bodyHeight, lipAlpha: defaultLip, notchRound: 0.0 };
   }
 
-  const minCornerShoulder = 4.5;
-  const maxHalfNotch = straightLen / 2 - minCornerShoulder;
-  if (maxHalfNotch <= 4.0) {
+  const halfNotch = straightLen / 2 - UNIFORM_NOTCH_SHOULDER;
+  if (halfNotch <= 4.0) {
     return { zRim: bodyHeight, lipAlpha: defaultLip, notchRound: 0.0 };
   }
 
-  const halfNotch = Math.min(maxHalfNotch, Math.max(12.5, straightLen * 0.38));
   const availInterior = Math.max(0, bodyHeight - GF.FLOOR_Z);
   const depth = Math.min(23.0, Math.max(0, Math.min(availInterior * 0.46, availInterior - 3.5)));
 
@@ -265,8 +277,8 @@ export function evaluateNotchProfile(
     return { zRim: bodyHeight, lipAlpha: defaultLip, notchRound: 0.0 };
   }
 
-  // Wide organic shoulder sweep (~1.45x depth) with zero-slope & zero-curvature transitions
-  const slopeW = Math.min(halfNotch * 0.88, Math.max(11.5, depth * 1.45));
+  // Uniform organic shoulder sweep with zero-slope & zero-curvature transitions
+  const slopeW = Math.min(UNIFORM_MAX_NOTCH_SLOPE_W, halfNotch * 0.88, Math.max(11.5, depth * 1.45));
   const dropFactor = smootherstep(edgeDist / Math.max(1e-6, slopeW));
 
   // Integrate stacking-lip melt into the upper half of the same S-curve (no separate harsh cliff)
@@ -584,6 +596,7 @@ function tracePolyominoWallRuns(
 export function generateBinMesh(
   bin: BinConfig,
   heightSystem: HeightSystem,
+  labelStyle?: LabelStyleConfig,
 ): { mesh: TriangleMesh; metrics: BinMetrics } {
   const customShape = isCustomShapeBin(bin);
   let cells: CellCoord[];
@@ -699,7 +712,10 @@ export function generateBinMesh(
       rightConvex: isForwardAxis ? nextCornerConvex : prevCornerConvex,
     });
 
-    const steps = isWallNotched(run.wall, bin.notches) ? SEG_PER_CELL_NOTCHED : SEG_PER_CELL_SOLID;
+    const steps =
+      isWallNotched(run.wall, bin.notches) && straightLen >= MIN_NOTCH_STRAIGHT_LEN
+        ? SEG_PER_CELL_NOTCHED
+        : SEG_PER_CELL_SOLID;
 
     for (let k = 0; k < run.edges.length; k++) {
       const edge = run.edges[k];
@@ -1299,7 +1315,11 @@ export function generateBinMesh(
   }
 
   // 3. Back Label Shelf (+Y wall sculpted bullnose deck + 47° support-free organic underside cove)
-  const labelShelfSuppressed = bin.labelShelf && bin.notches.north;
+  const hasActiveNorthNotch =
+    bin.notches.north &&
+    straightRunsInfo.some((s) => s.wall === 'north' && s.straightLen >= MIN_NOTCH_STRAIGHT_LEN);
+  const labelShelfSuppressed = bin.labelShelf && hasActiveNorthNotch;
+  let bestLabelDeck: (LabelShelfDeckBounds & { fixedCoord: number }) | null = null;
   if (bin.labelShelf && !labelShelfSuppressed && bodyHeight - GF.FLOOR_Z > 12) {
     const northRuns = straightRunsInfo.filter((s) => s.wall === 'north');
     const fullSpan = bin.labelShelfFull !== false;
@@ -1463,12 +1483,46 @@ export function generateBinMesh(
       builder.beginComponent(sIdx === 0 ? 'label_shelf' : `label_shelf_${sIdx}`);
       builder.addLoftedYZ(slices);
       builder.endComponent();
+
+      // Track the widest safe flat deck across northRuns for 3D embossed label placement
+      const usableXLo = touchLeft ? seg.startCoord + 2.0 : xLo + wingLen + 0.6;
+      const usableXHi = touchRight ? seg.endCoord - 2.0 : xHi - wingLen - 0.6;
+      const usableW = usableXHi - usableXLo;
+      const flatYMin = wallInnerY - baseDepth + lipR + 0.35;
+      const flatYMax = wallInnerY - 0.35;
+      if (usableW >= 6.0 && flatYMax - flatYMin >= 3.4) {
+        const prevW = bestLabelDeck ? bestLabelDeck.usableXHi - bestLabelDeck.usableXLo : -1;
+        if (
+          !bestLabelDeck ||
+          usableW > prevW + 0.1 ||
+          (Math.abs(usableW - prevW) <= 0.1 && seg.fixedCoord > bestLabelDeck.fixedCoord)
+        ) {
+          bestLabelDeck = {
+            usableXLo,
+            usableXHi,
+            flatYMin,
+            flatYMax,
+            zTop,
+            fixedCoord: seg.fixedCoord,
+          };
+        }
+      }
     });
   }
 
   void cornerInset;
 
-  const mesh = builder.build();
+  let mesh = builder.build();
+
+  // 4. Optional Uniform 3D Embossed Label Text on the widest eligible label shelf deck
+  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
+  const trimmedLabel = (bin.labelText ?? '').trim();
+  if (bestLabelDeck && trimmedLabel.length > 0 && activeStyle.mode === 'embossed') {
+    const textMesh = generateLabelTextMesh(trimmedLabel, bestLabelDeck, activeStyle);
+    if (textMesh) {
+      mesh = mergeMeshes([mesh, textMesh]);
+    }
+  }
 
   // Compute accurate solid volume & filament weight estimate
   let vol6 = 0;

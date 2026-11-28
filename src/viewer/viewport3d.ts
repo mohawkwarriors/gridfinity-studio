@@ -7,6 +7,8 @@ export interface SceneMeshItem {
   color: string;
   selected?: boolean;
   ghost?: boolean;
+  castShadow?: boolean;
+  pickable?: boolean;
   /** Optional world-XY centers of occupied 42 mm cells for non-rectangular contact shadows */
   shadowCells?: Array<[number, number]>;
 }
@@ -17,7 +19,7 @@ export interface FloorGridConfig {
   depthMm: number;
   stepMm: number;
   marginMm?: number;
-  outerFrame?: { widthMm: number; depthMm: number };
+  outerFrame?: { widthMm: number; depthMm: number; align?: 'centered' | 'corner' };
   centerOrigin: boolean;
 }
 
@@ -126,20 +128,23 @@ const FRAG_SRC = `
     float rim  = max(dot(n, rimDir), 0.0);
     float hemi = 0.5 + 0.5 * n.z;
 
-    // Detect inner cavity walls & floor to add rich natural interior depth shading
+    // Detect inner cavity walls & floor using object-local Z so Layer 2 bins shade properly
+    // and thin baseplates/spacers (<14 mm) do not get falsely darkened on their top face.
     vec2 rel = vWorldPos.xy - uBoxCenter.xy;
+    float localZ = vWorldPos.z - (uBoxCenter.z - uBoxHalf.z);
+    float isTallBin = step(14.0, uBoxHalf.z * 2.0);
     float inward = dot(normalize(vec2(rel.x, rel.y) + vec2(1e-4)), n.xy);
-    float isInteriorWall = smoothstep(-0.1, -0.7, inward) * step(abs(n.z), 0.65);
-    float isInteriorFloor = step(0.85, n.z) * step(vWorldPos.z, 12.0);
-    float depthRatio = 1.0 - clamp((vWorldPos.z - 6.0) / max(18.0, uBoxHalf.z * 2.0 - 6.0), 0.0, 1.0);
+    float isInteriorWall = smoothstep(-0.1, -0.7, inward) * step(abs(n.z), 0.65) * isTallBin;
+    float isInteriorFloor = step(0.85, n.z) * step(localZ, 12.0) * isTallBin;
+    float depthRatio = 1.0 - clamp((localZ - 6.0) / max(18.0, uBoxHalf.z * 2.0 - 6.0), 0.0, 1.0);
     float cavityShadow = mix(1.0, 0.52, clamp(isInteriorWall * (0.35 + 0.65 * depthRatio) + isInteriorFloor * 0.72, 0.0, 0.85));
 
     // Gentle matte-clay satin sheen along top bevels & corners
     vec3 halfVec = normalize(keyDir + viewDir);
     float spec = pow(max(dot(n, halfVec), 0.0), 22.0) * 0.09;
 
-    // Subtle ground contact ambient occlusion near z=0
-    float baseAo = mix(0.88, 1.0, clamp(vWorldPos.z / 18.0, 0.0, 1.0));
+    // Subtle ground contact ambient occlusion near local z=0
+    float baseAo = mix(0.88, 1.0, clamp(localZ / 18.0, 0.0, 1.0));
 
     vec3 base = uColor;
     if (uSelected > 0.5) {
@@ -204,6 +209,8 @@ interface UploadedItem {
   color: [number, number, number];
   selected: boolean;
   ghost: boolean;
+  castShadow: boolean;
+  pickable: boolean;
 }
 
 interface BgLocs {
@@ -880,7 +887,7 @@ export class Viewport3D {
     let bestBinId: string | null = null;
 
     for (const u of this.uploaded) {
-      if (u.ghost) continue;
+      if (u.ghost || !u.pickable) continue;
       // Fast AABB slab reject
       const minX = u.boxCenter[0] - u.boxHalf[0];
       const maxX = u.boxCenter[0] + u.boxHalf[0];
@@ -1104,6 +1111,8 @@ export class Viewport3D {
           color: hexToRgb(item.color),
           selected: Boolean(item.selected),
           ghost: Boolean(item.ghost),
+          castShadow: item.castShadow !== false,
+          pickable: item.pickable !== false,
         });
       }
 
@@ -1144,6 +1153,11 @@ export class Viewport3D {
         maxX = boundW / 2;
         minY = -boundD / 2;
         maxY = boundD / 2;
+      } else if (floor.outerFrame?.align === 'corner') {
+        minX = 0;
+        maxX = boundW;
+        minY = 0;
+        maxY = boundD;
       } else {
         const padX = (boundW - floor.widthMm) / 2;
         const padY = (boundD - floor.depthMm) / 2;
@@ -1249,13 +1263,14 @@ export class Viewport3D {
       floor.outerFrame &&
       (floor.outerFrame.widthMm > floor.widthMm + 0.5 || floor.outerFrame.depthMm > floor.depthMm + 0.5)
     ) {
-      // Draw physical drawer walls centered around the snapped Gridfinity baseplate grid
+      // Draw physical drawer walls centered or corner-anchored around the Gridfinity baseplate grid
+      const isCorner = floor.outerFrame.align === 'corner';
       const padX = Math.max(0, (floor.outerFrame.widthMm - floor.widthMm) / 2);
       const padY = Math.max(0, (floor.outerFrame.depthMm - floor.depthMm) / 2);
-      const ox0 = x0 - padX;
-      const ox1 = x1 + padX;
-      const oy0 = y0 - padY;
-      const oy1 = y1 + padY;
+      const ox0 = isCorner ? x0 : x0 - padX;
+      const ox1 = isCorner ? x0 + floor.outerFrame.widthMm : x1 + padX;
+      const oy0 = isCorner ? y0 : y0 - padY;
+      const oy1 = isCorner ? y0 + floor.outerFrame.depthMm : y1 + padY;
       const outer = new Float32Array([
         ox0, oy0, 0.04, ox1, oy0, 0.04,
         ox1, oy0, 0.04, ox1, oy1, 0.04,
@@ -1375,7 +1390,7 @@ export class Viewport3D {
     gl.enableVertexAttribArray(sl.aLocal);
 
     for (const item of this.uploaded) {
-      if (item.ghost) continue;
+      if (item.ghost || !item.castShadow) continue;
       gl.bindBuffer(gl.ARRAY_BUFFER, item.shadowPosBuf);
       gl.vertexAttribPointer(sl.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, item.shadowLocalBuf);

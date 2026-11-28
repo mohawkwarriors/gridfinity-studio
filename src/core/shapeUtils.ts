@@ -1,4 +1,4 @@
-import type { BinConfig, CellCoord } from './types';
+import type { BinConfig, CellCoord, NotchSides } from './types';
 
 export function cellKey(x: number, y: number): string {
   return `${x},${y}`;
@@ -346,3 +346,62 @@ export function pickLabelAnchorCell(cells: CellCoord[]): CellCoord {
   }
   return best;
 }
+
+/**
+ * Determines which walls of a bin have at least one continuous exterior straight run
+ * of 2 or more Gridfinity units (required for uniform side notches; 1×1 bins return all false).
+ */
+export function getNotchEligibility(bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'>): NotchSides {
+  if (!isCustomShapeBin(bin)) {
+    return {
+      north: bin.gridX >= 2,
+      south: bin.gridX >= 2,
+      east: bin.gridY >= 2,
+      west: bin.gridY >= 2,
+    };
+  }
+
+  const cells = getBinCells(bin);
+  const set = new Set(cells.map(([x, y]) => cellKey(x, y)));
+  const has = (x: number, y: number) => set.has(cellKey(x, y));
+
+  let north = false;
+  let south = false;
+  let east = false;
+  let west = false;
+
+  for (const [cx, cy] of cells) {
+    if (!north && !has(cx, cy + 1) && has(cx + 1, cy) && !has(cx + 1, cy + 1)) north = true;
+    if (!south && !has(cx, cy - 1) && has(cx + 1, cy) && !has(cx + 1, cy - 1)) south = true;
+    if (!east && !has(cx + 1, cy) && has(cx, cy + 1) && !has(cx + 1, cy + 1)) east = true;
+    if (!west && !has(cx - 1, cy) && has(cx, cy + 1) && !has(cx - 1, cy + 1)) west = true;
+  }
+
+  return { north, south, east, west };
+}
+
+/**
+ * True if at least one exterior wall on the bin is >= 2 Gridfinity units wide
+ * and can accept a uniform side notch (always false for 1×1 bins).
+ */
+export function canHaveSideNotches(bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'>): boolean {
+  const elig = getNotchEligibility(bin);
+  return elig.north || elig.south || elig.east || elig.west;
+}
+
+/**
+ * Masks a NotchSides object down to only walls that are eligible (>= 2 units wide).
+ */
+export function clampNotchesForBin(
+  bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'>,
+  notches: NotchSides,
+): NotchSides {
+  const elig = getNotchEligibility(bin);
+  return {
+    north: Boolean(notches.north && elig.north),
+    south: Boolean(notches.south && elig.south),
+    east: Boolean(notches.east && elig.east),
+    west: Boolean(notches.west && elig.west),
+  };
+}
+

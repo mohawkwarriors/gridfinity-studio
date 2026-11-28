@@ -13,6 +13,11 @@ import { sanitizeProjectState } from '../src/core/stateSanitizer';
 import { buildBinFilename } from '../src/core/stlExporter';
 import type { CellCoord } from '../src/core/types';
 import { findOpenDrawerSlot, isDrawerCellsFree } from '../src/ui/drawerGrid';
+import {
+  getCenteredSingleOrigin,
+  SINGLE_SHAPE_PRESETS,
+  toggleSingleShapeCell,
+} from '../src/ui/singleShapeGrid';
 
 describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-shapes, +)', () => {
   it('generates 100% watertight manifold meshes for L-shapes across all 4 rotations', () => {
@@ -223,5 +228,62 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
     expect(sanitized.drawTool).toBe('paint');
     expect(sanitized.bins[0].cells).toEqual([[0, 0], [1, 0], [0, 1]]);
     expect(sanitized.bins[1].cells).toBeUndefined();
+  });
+
+  it('supports Single-Bin cell carving, extending, connectivity guards, and custom presets', () => {
+    const rect2x2 = createDefaultBin({ gridX: 2, gridY: 2 });
+    const { ox, oy } = getCenteredSingleOrigin(rect2x2); // (2, 2) on 7x7
+
+    // Carve top-right cell -> 3-cell L-shape
+    const carved = toggleSingleShapeCell(rect2x2, ox + 1, oy + 1);
+    expect(carved.ok).toBe(true);
+    if (carved.ok) {
+      expect(carved.action).toBe('removed');
+      expect(carved.gridX).toBe(2);
+      expect(carved.gridY).toBe(2);
+      expect(carved.cells).toEqual([
+        [0, 0],
+        [1, 0],
+        [0, 1],
+      ]);
+    }
+
+    // Extend adjacent cell to the right of 2x2 -> 5-cell custom L 3x2
+    const extended = toggleSingleShapeCell(rect2x2, ox + 2, oy);
+    expect(extended.ok).toBe(true);
+    if (extended.ok) {
+      expect(extended.action).toBe('added');
+      expect(extended.gridX).toBe(3);
+      expect(extended.gridY).toBe(2);
+      expect(extended.cells).toHaveLength(5);
+    }
+
+    // Clicking a disconnected empty cell is safely rejected
+    const farClick = toggleSingleShapeCell(rect2x2, 0, 0);
+    expect(farClick.ok).toBe(false);
+
+    // Removing the middle bridge of a 3x1 would disconnect it -> safely rejected
+    const bar3x1 = createDefaultBin({ gridX: 3, gridY: 1 });
+    const barOrigin = getCenteredSingleOrigin(bar3x1);
+    const splitAttempt = toggleSingleShapeCell(bar3x1, barOrigin.ox + 1, barOrigin.oy);
+    expect(splitAttempt.ok).toBe(false);
+
+    // Removing the sole cell of a 1x1 is safely rejected
+    const oneByOne = createDefaultBin({ gridX: 1, gridY: 1 });
+    const oneOrigin = getCenteredSingleOrigin(oneByOne);
+    expect(toggleSingleShapeCell(oneByOne, oneOrigin.ox, oneOrigin.oy).ok).toBe(false);
+
+    // Every quick preset builds a watertight mesh
+    for (const preset of SINGLE_SHAPE_PRESETS) {
+      const bin = createDefaultBin({
+        gridX: preset.gridX,
+        gridY: preset.gridY,
+        cells: preset.cells,
+        heightPreset: 'half',
+        stackable: true,
+      });
+      const { mesh } = generateBinMesh(bin, 'trycer');
+      expect(validateMesh(mesh).isWatertight, preset.title).toBe(true);
+    }
   });
 });

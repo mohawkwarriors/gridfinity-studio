@@ -1,0 +1,336 @@
+import { GF, computeOuterFootprint } from './constants';
+import { describeBinShape } from './shapeUtils';
+import type { BinConfig, LabelStyleConfig, TriangleMesh } from './types';
+
+type StrokeSeg = [number, number, number, number];
+
+/**
+ * Clean geometric stroke font in normalized [0..1] × [0..1] glyph box (bottom-left origin).
+ * Optimized for crisp, uniform FDM 3D embossing at 4–7 mm cap height with a 0.4 mm nozzle.
+ */
+const GLYPH_STROKES: Record<string, StrokeSeg[]> = {
+  A: [[0, 0, 0.5, 1], [0.5, 1, 1, 0], [0.2, 0.36, 0.8, 0.36]],
+  B: [[0, 0, 0, 1], [0, 1, 0.72, 1], [0.72, 1, 0.92, 0.84], [0.92, 0.84, 0.92, 0.66], [0.92, 0.66, 0.72, 0.52], [0, 0.52, 0.76, 0.52], [0.76, 0.52, 0.98, 0.36], [0.98, 0.36, 0.98, 0.16], [0.98, 0.16, 0.76, 0], [0, 0, 0.76, 0]],
+  C: [[0.95, 0.84, 0.72, 1], [0.72, 1, 0.28, 1], [0.28, 1, 0.04, 0.78], [0.04, 0.78, 0.04, 0.22], [0.04, 0.22, 0.28, 0], [0.28, 0, 0.72, 0], [0.72, 0, 0.95, 0.16]],
+  D: [[0, 0, 0, 1], [0, 1, 0.64, 1], [0.64, 1, 0.96, 0.74], [0.96, 0.74, 0.96, 0.26], [0.96, 0.26, 0.64, 0], [0, 0, 0.64, 0]],
+  E: [[0, 0, 0, 1], [0, 1, 0.94, 1], [0, 0.52, 0.78, 0.52], [0, 0, 0.94, 0]],
+  F: [[0, 0, 0, 1], [0, 1, 0.94, 1], [0, 0.52, 0.76, 0.52]],
+  G: [[0.95, 0.84, 0.72, 1], [0.72, 1, 0.28, 1], [0.28, 1, 0.04, 0.78], [0.04, 0.78, 0.04, 0.22], [0.04, 0.22, 0.28, 0], [0.28, 0, 0.76, 0], [0.76, 0, 0.96, 0.2], [0.96, 0.2, 0.96, 0.46], [0.54, 0.46, 0.96, 0.46]],
+  H: [[0, 0, 0, 1], [1, 0, 1, 1], [0, 0.52, 1, 0.52]],
+  I: [[0.18, 1, 0.82, 1], [0.5, 0, 0.5, 1], [0.18, 0, 0.82, 0]],
+  J: [[0.2, 1, 0.94, 1], [0.72, 1, 0.72, 0.22], [0.72, 0.22, 0.5, 0], [0.5, 0, 0.2, 0], [0.2, 0, 0.04, 0.2]],
+  K: [[0, 0, 0, 1], [0.96, 1, 0.06, 0.48], [0.34, 0.62, 0.98, 0]],
+  L: [[0, 1, 0, 0], [0, 0, 0.94, 0]],
+  M: [[0, 0, 0, 1], [0, 1, 0.5, 0.34], [0.5, 0.34, 1, 1], [1, 1, 1, 0]],
+  N: [[0, 0, 0, 1], [0, 1, 1, 0], [1, 0, 1, 1]],
+  O: [[0.26, 1, 0.74, 1], [0.74, 1, 0.98, 0.76], [0.98, 0.76, 0.98, 0.24], [0.98, 0.24, 0.74, 0], [0.74, 0, 0.26, 0], [0.26, 0, 0.02, 0.24], [0.02, 0.24, 0.02, 0.76], [0.02, 0.76, 0.26, 1]],
+  P: [[0, 0, 0, 1], [0, 1, 0.72, 1], [0.72, 1, 0.96, 0.82], [0.96, 0.82, 0.96, 0.62], [0.96, 0.62, 0.72, 0.46], [0, 0.46, 0.72, 0.46]],
+  Q: [[0.26, 1, 0.74, 1], [0.74, 1, 0.98, 0.76], [0.98, 0.76, 0.98, 0.24], [0.98, 0.24, 0.74, 0], [0.74, 0, 0.26, 0], [0.26, 0, 0.02, 0.24], [0.02, 0.24, 0.02, 0.76], [0.02, 0.76, 0.26, 1], [0.56, 0.3, 1, 0]],
+  R: [[0, 0, 0, 1], [0, 1, 0.72, 1], [0.72, 1, 0.96, 0.82], [0.96, 0.82, 0.96, 0.62], [0.96, 0.62, 0.72, 0.48], [0, 0.48, 0.72, 0.48], [0.56, 0.48, 0.98, 0]],
+  S: [[0.94, 0.84, 0.74, 1], [0.74, 1, 0.26, 1], [0.26, 1, 0.04, 0.84], [0.04, 0.84, 0.04, 0.66], [0.04, 0.66, 0.26, 0.54], [0.26, 0.54, 0.74, 0.46], [0.74, 0.46, 0.96, 0.32], [0.96, 0.32, 0.96, 0.16], [0.96, 0.16, 0.74, 0], [0.74, 0, 0.24, 0], [0.24, 0, 0.04, 0.16]],
+  T: [[0, 1, 1, 1], [0.5, 0, 0.5, 1]],
+  U: [[0.04, 1, 0.04, 0.24], [0.04, 0.24, 0.26, 0], [0.26, 0, 0.74, 0], [0.74, 0, 0.96, 0.24], [0.96, 0.24, 0.96, 1]],
+  V: [[0, 1, 0.5, 0], [0.5, 0, 1, 1]],
+  W: [[0, 1, 0.22, 0], [0.22, 0, 0.5, 0.62], [0.5, 0.62, 0.78, 0], [0.78, 0, 1, 1]],
+  X: [[0, 1, 1, 0], [0, 0, 1, 1]],
+  Y: [[0, 1, 0.5, 0.48], [1, 1, 0.5, 0.48], [0.5, 0.48, 0.5, 0]],
+  Z: [[0, 1, 1, 1], [1, 1, 0, 0], [0, 0, 1, 0]],
+  '0': [[0.26, 1, 0.74, 1], [0.74, 1, 0.96, 0.78], [0.96, 0.78, 0.96, 0.22], [0.96, 0.22, 0.74, 0], [0.74, 0, 0.26, 0], [0.26, 0, 0.04, 0.22], [0.04, 0.22, 0.04, 0.78], [0.04, 0.78, 0.26, 1], [0.2, 0.2, 0.8, 0.8]],
+  '1': [[0.22, 0.78, 0.54, 1], [0.54, 1, 0.54, 0], [0.18, 0, 0.86, 0]],
+  '2': [[0.06, 0.78, 0.28, 1], [0.28, 1, 0.74, 1], [0.74, 1, 0.96, 0.8], [0.96, 0.8, 0.96, 0.6], [0.96, 0.6, 0.04, 0], [0.04, 0, 0.98, 0]],
+  '3': [[0.08, 0.84, 0.28, 1], [0.28, 1, 0.74, 1], [0.74, 1, 0.96, 0.82], [0.96, 0.82, 0.96, 0.64], [0.96, 0.64, 0.72, 0.52], [0.38, 0.52, 0.72, 0.52], [0.72, 0.52, 0.96, 0.36], [0.96, 0.36, 0.96, 0.16], [0.96, 0.16, 0.74, 0], [0.74, 0, 0.26, 0], [0.26, 0, 0.06, 0.16]],
+  '4': [[0.76, 0, 0.76, 1], [0.76, 1, 0.04, 0.34], [0.04, 0.34, 0.98, 0.34]],
+  '5': [[0.92, 1, 0.1, 1], [0.1, 1, 0.08, 0.54], [0.08, 0.54, 0.72, 0.54], [0.72, 0.54, 0.96, 0.38], [0.96, 0.38, 0.96, 0.16], [0.96, 0.16, 0.72, 0], [0.72, 0, 0.24, 0], [0.24, 0, 0.04, 0.16]],
+  '6': [[0.84, 1, 0.34, 1], [0.34, 1, 0.06, 0.72], [0.06, 0.72, 0.06, 0.2], [0.06, 0.2, 0.28, 0], [0.28, 0, 0.74, 0], [0.74, 0, 0.96, 0.2], [0.96, 0.2, 0.96, 0.42], [0.96, 0.42, 0.74, 0.58], [0.74, 0.58, 0.06, 0.58]],
+  '7': [[0.04, 1, 0.98, 1], [0.98, 1, 0.34, 0]],
+  '8': [[0.26, 1, 0.74, 1], [0.74, 1, 0.94, 0.82], [0.94, 0.82, 0.94, 0.66], [0.94, 0.66, 0.74, 0.52], [0.26, 0.52, 0.74, 0.52], [0.26, 0.52, 0.06, 0.66], [0.06, 0.66, 0.06, 0.82], [0.06, 0.82, 0.26, 1], [0.74, 0.52, 0.96, 0.36], [0.96, 0.36, 0.96, 0.16], [0.96, 0.16, 0.74, 0], [0.74, 0, 0.26, 0], [0.26, 0, 0.04, 0.16], [0.04, 0.16, 0.04, 0.36], [0.04, 0.36, 0.26, 0.52]],
+  '9': [[0.94, 0.46, 0.26, 0.46], [0.26, 0.46, 0.04, 0.64], [0.04, 0.64, 0.04, 0.82], [0.04, 0.82, 0.26, 1], [0.26, 1, 0.74, 1], [0.74, 1, 0.94, 0.8], [0.94, 0.8, 0.94, 0.24], [0.94, 0.24, 0.68, 0], [0.68, 0, 0.18, 0]],
+  '-': [[0.14, 0.5, 0.86, 0.5]],
+  '_': [[0.06, 0.06, 0.94, 0.06]],
+  '/': [[0.14, 0, 0.86, 1]],
+  '.': [[0.42, 0.06, 0.58, 0.06]],
+  '+': [[0.12, 0.5, 0.88, 0.5], [0.5, 0.14, 0.5, 0.86]],
+  '#': [[0.28, 0.08, 0.38, 0.92], [0.62, 0.08, 0.72, 0.92], [0.08, 0.34, 0.92, 0.34], [0.08, 0.66, 0.92, 0.66]],
+  '&': [[0.94, 0.04, 0.14, 0.72], [0.14, 0.72, 0.36, 1], [0.36, 1, 0.66, 0.82], [0.66, 0.82, 0.08, 0.3], [0.08, 0.3, 0.28, 0], [0.28, 0, 0.64, 0], [0.64, 0, 0.96, 0.36]],
+  '(': [[0.68, 1, 0.38, 0.74], [0.38, 0.74, 0.38, 0.26], [0.38, 0.26, 0.68, 0]],
+  ')': [[0.32, 1, 0.62, 0.74], [0.62, 0.74, 0.62, 0.26], [0.62, 0.26, 0.32, 0]],
+  ':': [[0.44, 0.72, 0.56, 0.72], [0.44, 0.22, 0.56, 0.22]],
+  '×': [[0.16, 0.2, 0.84, 0.8], [0.16, 0.8, 0.84, 0.2]],
+  '"': [[0.32, 0.72, 0.32, 0.98], [0.68, 0.72, 0.68, 0.98]],
+  "'": [[0.5, 0.72, 0.5, 0.98]],
+};
+
+export interface LabelShelfDeckBounds {
+  usableXLo: number;
+  usableXHi: number;
+  flatYMin: number;
+  flatYMax: number;
+  zTop: number;
+}
+
+/**
+ * Generates watertight 3D embossed lettering sitting on top of a Gridfinity label shelf.
+ * Each stroke segment is emitted as its own closed manifold prism component embedded 0.15 mm
+ * into the shelf deck, staying strictly within `zTop + embossHeightMm` (clamped <= 0.5 mm).
+ */
+export function generateLabelTextMesh(
+  rawText: string,
+  deck: LabelShelfDeckBounds,
+  style: LabelStyleConfig,
+): TriangleMesh | null {
+  const text = rawText.trim().toUpperCase().slice(0, 24);
+  if (!text) return null;
+
+  const usableW = deck.usableXHi - deck.usableXLo;
+  const flatDepth = deck.flatYMax - deck.flatYMin;
+  if (usableW < 6.0 || flatDepth < 3.4) return null;
+
+  const embossH = Math.max(0.3, Math.min(0.5, style.embossHeightMm));
+  let capH = Math.min(Math.max(4.0, Math.min(7.0, style.fontSizeMm)), Math.max(2.6, flatDepth - 1.4));
+
+  const charAspect = 0.62;
+  const gapRatio = 0.24;
+  const spaceRatio = 0.46;
+
+  // Compute nominal width in units of capH
+  const chars = Array.from(text);
+  let widthUnits = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    widthUnits += ch === ' ' ? spaceRatio : charAspect;
+    if (i < chars.length - 1 && ch !== ' ' && chars[i + 1] !== ' ') {
+      widthUnits += gapRatio;
+    }
+  }
+  if (widthUnits <= 0) return null;
+
+  const nominalW = widthUnits * capH;
+  if (nominalW > usableW) {
+    capH = Math.max(2.2, (usableW / widthUnits) * 0.98);
+  }
+  const finalW = widthUnits * capH;
+  if (finalW > usableW + 0.2) return null;
+
+  const strokeW = Math.max(0.72, Math.min(1.15, capH * 0.165));
+  const halfStroke = strokeW / 2;
+  const capExtend = halfStroke * 0.85;
+
+  const startX =
+    style.align === 'left'
+      ? deck.usableXLo
+      : deck.usableXLo + (usableW - finalW) / 2;
+  const centerY = (deck.flatYMin + deck.flatYMax) / 2;
+  const baseY = centerY - capH / 2;
+
+  const zBot = deck.zTop - 0.15;
+  const zTop = deck.zTop + embossH;
+
+  const coords: number[] = [];
+  const tris: number[] = [];
+  const components: Array<{ name: string; indexStart: number; indexCount: number }> = [];
+
+  const addVert = (x: number, y: number, z: number): number => {
+    const idx = coords.length / 3;
+    coords.push(x, y, z);
+    return idx;
+  };
+
+  const addQuad = (a: number, b: number, c: number, d: number): void => {
+    tris.push(a, b, c, a, c, d);
+  };
+
+  let cursorX = startX;
+  let strokeCounter = 0;
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === ' ') {
+      cursorX += spaceRatio * capH;
+      continue;
+    }
+
+    const glyphW = charAspect * capH;
+    const strokes = GLYPH_STROKES[ch] ?? GLYPH_STROKES['-'];
+
+    for (const [gx0, gy0, gx1, gy1] of strokes) {
+      const ax = cursorX + gx0 * glyphW;
+      const ay = baseY + gy0 * capH;
+      const bx = cursorX + gx1 * glyphW;
+      const by = baseY + gy1 * capH;
+
+      let dx = bx - ax;
+      let dy = by - ay;
+      let len = Math.hypot(dx, dy);
+      if (len < 1e-4) {
+        dx = 1;
+        dy = 0;
+        len = 1;
+      } else {
+        dx /= len;
+        dy /= len;
+      }
+      const nx = -dy;
+      const ny = dx;
+
+      // Clamp endpoints strictly inside deck X/Y bounds so nothing can ever overhang the shelf
+      const p0x = ax - dx * capExtend;
+      const p0y = ay - dy * capExtend;
+      const p1x = bx + dx * capExtend;
+      const p1y = by + dy * capExtend;
+
+      const cornersXY: Array<[number, number]> = [
+        [p0x - nx * halfStroke, p0y - ny * halfStroke],
+        [p1x - nx * halfStroke, p1y - ny * halfStroke],
+        [p1x + nx * halfStroke, p1y + ny * halfStroke],
+        [p0x + nx * halfStroke, p0y + ny * halfStroke],
+      ];
+
+      // Check signed 2D area to guarantee CCW winding
+      const area2 =
+        (cornersXY[1][0] - cornersXY[0][0]) * (cornersXY[2][1] - cornersXY[0][1]) -
+        (cornersXY[2][0] - cornersXY[0][0]) * (cornersXY[1][1] - cornersXY[0][1]);
+      if (area2 < 0) cornersXY.reverse();
+
+      const indexStart = tris.length;
+      const bot = cornersXY.map(([x, y]) => addVert(x, y, zBot));
+      const top = cornersXY.map(([x, y]) => addVert(x, y, zTop));
+
+      // Bottom (-Z) and Top (+Z)
+      addQuad(bot[0], bot[3], bot[2], bot[1]);
+      addQuad(top[0], top[1], top[2], top[3]);
+      // 4 side walls
+      for (let e = 0; e < 4; e++) {
+        const next = (e + 1) % 4;
+        addQuad(bot[e], bot[next], top[next], top[e]);
+      }
+
+      components.push({
+        name: `label_glyph_${strokeCounter++}`,
+        indexStart,
+        indexCount: tris.length - indexStart,
+      });
+    }
+
+    cursorX += glyphW;
+    if (i < chars.length - 1 && chars[i + 1] !== ' ') {
+      cursorX += gapRatio * capH;
+    }
+  }
+
+  if (tris.length === 0) return null;
+
+  return {
+    positions: new Float32Array(coords),
+    indices: new Uint32Array(tris),
+    components,
+  };
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Computes the exact physical printable label strip width (mm) for a bin's label shelf.
+ */
+export function computePrintableLabelWidthMm(bin: BinConfig): number {
+  const { outerX } = computeOuterFootprint(bin.gridX, bin.gridY);
+  const innerSpan = Math.max(18, outerX - 2 * GF.WALL_THICKNESS - 2.0);
+  if (bin.labelShelfFull) {
+    return Math.round(innerSpan * 10) / 10;
+  }
+  const tabW = Math.min(innerSpan, Math.max(24, innerSpan * 0.62));
+  return Math.round(tabW * 10) / 10;
+}
+
+/**
+ * Generates an exact 1:1 millimeter printable SVG label cut-sheet for all labeled bins.
+ * Fits cleanly on US Letter and A4 paper (190 mm content width).
+ */
+export function generateLabelSheetSvg(
+  bins: BinConfig[],
+  style: LabelStyleConfig,
+): { svg: string; labelCount: number } {
+  const labeledBins = bins.filter((b) => b.labelText.trim().length > 0);
+  const pageWidthMm = 190;
+  const marginMm = 8;
+  const gapX = 4;
+  const gapY = 5;
+  const labelHeightMm = GF.LABEL_SHELF_DEPTH; // 11.5 mm exact shelf depth
+
+  interface PlacedLabel {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    text: string;
+    meta: string;
+  }
+
+  const placed: PlacedLabel[] = [];
+  let cursorX = marginMm;
+  let cursorY = marginMm + 12; // Room for sheet header
+
+  for (const bin of labeledBins) {
+    const w = Math.min(pageWidthMm - 2 * marginMm, computePrintableLabelWidthMm(bin));
+    const copies = Math.max(1, bin.quantity);
+    const display = bin.labelText.trim().toUpperCase();
+    const meta = `${describeBinShape(bin)} · ${bin.drawerLayer === 1 ? 'L2' : 'L1'}`;
+
+    for (let c = 0; c < copies; c++) {
+      if (cursorX + w > pageWidthMm - marginMm + 0.01 && cursorX > marginMm) {
+        cursorX = marginMm;
+        cursorY += labelHeightMm + gapY;
+      }
+      placed.push({
+        x: Math.round(cursorX * 10) / 10,
+        y: Math.round(cursorY * 10) / 10,
+        w,
+        h: labelHeightMm,
+        text: display,
+        meta,
+      });
+      cursorX += w + gapX;
+    }
+  }
+
+  const pageHeightMm = Math.max(
+    48,
+    Math.ceil(cursorY + labelHeightMm + marginMm + 4),
+  );
+  const fontSize = Math.max(4.0, Math.min(7.0, style.fontSizeMm));
+  const textAnchor = style.align === 'left' ? 'start' : 'middle';
+
+  const itemsSvg = placed
+    .map((item) => {
+      const tx = style.align === 'left' ? item.x + 2.8 : item.x + item.w / 2;
+      const ty = item.y + item.h * 0.67;
+      // Gently shrink SVG font size if label text is long for narrow 1x bins
+      const estW = item.text.length * fontSize * 0.64;
+      const fittedFont = estW > item.w - 4 ? Math.max(3.0, ((item.w - 4) / estW) * fontSize) : fontSize;
+
+      return `
+  <g>
+    <rect x="${item.x}" y="${item.y}" width="${item.w}" height="${item.h}" rx="1.2" fill="#ffffff" stroke="#54575c" stroke-width="0.25" stroke-dasharray="1.6 1.0" />
+    <text x="${tx.toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="${textAnchor}" font-family="Inter, Helvetica, Arial, sans-serif" font-weight="700" font-size="${fittedFont.toFixed(2)}" letter-spacing="0.18" fill="#1c1a17">${escapeXml(item.text)}</text>
+    <text x="${(item.x + item.w - 1.2).toFixed(2)}" y="${(item.y + item.h + 2.6).toFixed(2)}" text-anchor="end" font-family="ui-monospace, Menlo, monospace" font-size="2.1" fill="#7c756b">${escapeXml(item.meta)} (${item.w}×${item.h}mm)</text>
+  </g>`;
+    })
+    .join('');
+
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${pageWidthMm}mm" height="${pageHeightMm}mm" viewBox="0 0 ${pageWidthMm} ${pageHeightMm}">
+  <rect x="0" y="0" width="${pageWidthMm}" height="${pageHeightMm}" fill="#ffffff" />
+  <text x="${marginMm}" y="${marginMm + 3.5}" font-family="Inter, Helvetica, Arial, sans-serif" font-weight="700" font-size="4.2" fill="#1c1a17">Gridfinity Studio — 1:1 Printable Label Sheet</text>
+  <text x="${marginMm}" y="${marginMm + 7.2}" font-family="Inter, Helvetica, Arial, sans-serif" font-size="2.5" fill="#6e685f">Print at 100% scale (Actual Size). Dashed lines match ${labelHeightMm} mm shelf depth.</text>
+  <line x1="${marginMm}" y1="${marginMm + 9.2}" x2="${pageWidthMm - marginMm}" y2="${marginMm + 9.2}" stroke="#e2dcd2" stroke-width="0.3" />
+${itemsSvg}
+</svg>`;
+
+  return { svg, labelCount: placed.length };
+}

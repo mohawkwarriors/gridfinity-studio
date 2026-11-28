@@ -1,4 +1,4 @@
-import { getShapeFilenameTag } from './shapeUtils';
+import { clampNotchesForBin, getShapeFilenameTag } from './shapeUtils';
 import type { BinConfig, HeightSystem, TriangleMesh } from './types';
 
 /**
@@ -91,11 +91,12 @@ export function buildBinFilename(bin: BinConfig, heightSystem: HeightSystem): st
           ? '6U'
           : '3U';
 
+  const effNotches = clampNotchesForBin(bin, bin.notches);
   const notchList: string[] = [];
-  if (bin.notches.north) notchList.push('N');
-  if (bin.notches.south) notchList.push('S');
-  if (bin.notches.east) notchList.push('E');
-  if (bin.notches.west) notchList.push('W');
+  if (effNotches.north) notchList.push('N');
+  if (effNotches.south) notchList.push('S');
+  if (effNotches.east) notchList.push('E');
+  if (effNotches.west) notchList.push('W');
 
   const parts = [`gridfinity`, getShapeFilenameTag(bin), heightTag];
   if (!bin.stackable) parts.push('flat');

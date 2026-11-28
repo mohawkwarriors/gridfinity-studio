@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultBin, GF } from '../src/core/constants';
-import { generateBinMesh, mergeMeshes, transformMesh } from '../src/core/geometry';
+import {
+  evaluateNotchProfile,
+  generateBinMesh,
+  mergeMeshes,
+  transformMesh,
+  UNIFORM_NOTCH_SHOULDER,
+} from '../src/core/geometry';
 import { validateMesh } from '../src/core/meshValidator';
 
 describe('Gridfinity Geometry Engine', () => {
@@ -248,5 +254,95 @@ describe('Gridfinity Geometry Engine', () => {
     expect(tapReport.nonManifoldEdges).toBe(0);
     expect(tapReport.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
     expect(tapReport.bounds.sizeY).toBeCloseTo(2 * 42 - 0.5, 2);
+  });
+
+  it('disallows side notches on 1x1 bins and 1-unit-wide walls', () => {
+    const oneUnitStraightLen = GF.PITCH - GF.CLEARANCE_XY - 2 * GF.OUTER_RADIUS; // 34.0 mm
+    const bodyHeight = GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT;
+    for (const u of [-15, -5, 0, 5, 15]) {
+      const prof = evaluateNotchProfile(u, oneUnitStraightLen, bodyHeight, true, true);
+      expect(prof.zRim).toBeCloseTo(bodyHeight, 6);
+      expect(prof.lipAlpha).toBeCloseTo(1.0, 6);
+      expect(prof.notchRound).toBeCloseTo(0.0, 6);
+    }
+
+    const solid1x1 = generateBinMesh(
+      createDefaultBin({
+        gridX: 1,
+        gridY: 1,
+        heightPreset: 'half',
+        stackable: true,
+        notches: { north: false, south: false, east: false, west: false },
+      }),
+      'trycer',
+    );
+    const forcedNotch1x1 = generateBinMesh(
+      createDefaultBin({
+        gridX: 1,
+        gridY: 1,
+        heightPreset: 'half',
+        stackable: true,
+        notches: { north: true, south: true, east: true, west: true },
+      }),
+      'trycer',
+    );
+    expect(validateMesh(forcedNotch1x1.mesh).isWatertight).toBe(true);
+    // Identical triangle count and vertex positions — no notch cut on 1x1!
+    expect(forcedNotch1x1.metrics.triangleCount).toBe(solid1x1.metrics.triangleCount);
+    expect(forcedNotch1x1.mesh.positions.length).toBe(solid1x1.mesh.positions.length);
+  });
+
+  it('aligns side notch shoulders and S-curve slopes uniformly from the outer edge across 2x, 3x, 4x, and 5x bins', () => {
+    const lengths = [2, 3, 4, 5].map((units) => units * GF.PITCH - GF.CLEARANCE_XY - 2 * GF.OUTER_RADIUS);
+    // Distances measured inward from the outer bin edge (3.75 mm corner arc + shoulder + S-curve)
+    const sampleDistancesFromEdge = [8, 12, 13.75, 15, 20, 25, 30, 35, 38];
+
+    for (const bodyHeight of [GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT, GF.TRYCER_FULL_TOTAL - GF.LIP_HEIGHT]) {
+      for (const distFromOuterEdge of sampleDistancesFromEdge) {
+        const expected = evaluateNotchProfile(
+          lengths[0] / 2 - (distFromOuterEdge - GF.OUTER_RADIUS),
+          lengths[0],
+          bodyHeight,
+          true,
+          true,
+        );
+        for (const straightLen of lengths.slice(1)) {
+          const u = straightLen / 2 - (distFromOuterEdge - GF.OUTER_RADIUS);
+          const actual = evaluateNotchProfile(u, straightLen, bodyHeight, true, true);
+          expect(actual.zRim).toBeCloseTo(expected.zRim, 6);
+          expect(actual.lipAlpha).toBeCloseTo(expected.lipAlpha, 6);
+          expect(actual.notchRound).toBeCloseTo(expected.notchRound, 6);
+        }
+      }
+
+      // Shoulder point (distFromOuterEdge === OUTER_RADIUS + UNIFORM_NOTCH_SHOULDER) must remain full rim height
+      const atShoulder = evaluateNotchProfile(
+        lengths[0] / 2 - UNIFORM_NOTCH_SHOULDER,
+        lengths[0],
+        bodyHeight,
+        true,
+        true,
+      );
+      expect(atShoulder.zRim).toBeCloseTo(bodyHeight, 6);
+      expect(atShoulder.lipAlpha).toBeCloseTo(1.0, 6);
+    }
+
+    // All 2x1..4x1 notched bins remain watertight manifolds
+    for (const gx of [2, 3, 4]) {
+      const { mesh } = generateBinMesh(
+        createDefaultBin({
+          gridX: gx,
+          gridY: 1,
+          heightPreset: 'half',
+          stackable: true,
+          notches: { north: true, south: true, east: false, west: false },
+        }),
+        'trycer',
+      );
+      const rep = validateMesh(mesh);
+      expect(rep.isWatertight).toBe(true);
+      expect(rep.openEdges).toBe(0);
+      expect(rep.nonManifoldEdges).toBe(0);
+    }
   });
 });

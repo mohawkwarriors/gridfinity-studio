@@ -1,19 +1,30 @@
-import { BED_PRESETS, FILAMENT_COLORS, GF, createDefaultBin } from './constants';
+import {
+  BED_PRESETS,
+  DEFAULT_BASEPLATE_CONFIG,
+  DEFAULT_LABEL_STYLE,
+  FILAMENT_COLORS,
+  GF,
+  createDefaultBin,
+} from './constants';
 import { MAX_DRAWER_CELLS, computeDrawerFit } from './drawerOptimizer';
-import { fillInteriorHoles, isConnected4, normalizeShapeCells } from './shapeUtils';
+import { clampNotchesForBin, fillInteriorHoles, isConnected4, normalizeShapeCells } from './shapeUtils';
 import type {
   AppMode,
   AutofillStrategy,
+  BaseplateConfig,
   BedPresetId,
   BinConfig,
   CellCoord,
   DrawerDrawTool,
+  DrawerLayer,
   DrawerUnit,
   HeightPreset,
   HeightSystem,
+  LabelStyleConfig,
   NotchSides,
   PreviewMode,
   ProjectState,
+  WorkflowStep,
 } from './types';
 
 function clampInt(val: unknown, min: number, max: number, fallback: number): number {
@@ -48,6 +59,43 @@ function sanitizeNotches(raw: unknown): NotchSides {
   };
 }
 
+function sanitizeBaseplate(raw: unknown): BaseplateConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_BASEPLATE_CONFIG };
+  const obj = raw as Partial<BaseplateConfig>;
+  return {
+    enabled: Boolean(obj.enabled),
+    style: obj.style === 'solid' ? 'solid' : 'skeleton',
+    includeSpacers: typeof obj.includeSpacers === 'boolean' ? obj.includeSpacers : DEFAULT_BASEPLATE_CONFIG.includeSpacers,
+    spacerAlignment: obj.spacerAlignment === 'corner' ? 'corner' : 'centered',
+    includeInPlates: typeof obj.includeInPlates === 'boolean' ? obj.includeInPlates : DEFAULT_BASEPLATE_CONFIG.includeInPlates,
+  };
+}
+
+function sanitizeLabelStyle(raw: unknown): LabelStyleConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_LABEL_STYLE };
+  const obj = raw as Partial<LabelStyleConfig>;
+  return {
+    mode: obj.mode === 'flat' ? 'flat' : 'embossed',
+    align: obj.align === 'left' ? 'left' : 'center',
+    fontSizeMm: clampFloat(obj.fontSizeMm, 4.0, 7.0, DEFAULT_LABEL_STYLE.fontSizeMm),
+    embossHeightMm: clampFloat(obj.embossHeightMm, 0.3, 0.5, DEFAULT_LABEL_STYLE.embossHeightMm),
+    shelfFull: typeof obj.shelfFull === 'boolean' ? obj.shelfFull : DEFAULT_LABEL_STYLE.shelfFull,
+    amsMultiColor:
+      typeof obj.amsMultiColor === 'boolean' ? obj.amsMultiColor : DEFAULT_LABEL_STYLE.amsMultiColor,
+    amsLabelColor: sanitizeColor(obj.amsLabelColor, DEFAULT_LABEL_STYLE.amsLabelColor).toUpperCase(),
+  };
+}
+
+export function sanitizeLabelText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  // Collapse whitespace first (preserving tabs/newlines as spaces), then strip remaining control chars
+  return raw
+    .replace(/\s+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 24);
+}
+
 function sanitizeCells(raw: unknown): { cells?: CellCoord[]; gridX?: number; gridY?: number } {
   if (!Array.isArray(raw) || raw.length === 0) return {};
   const parsed: CellCoord[] = [];
@@ -79,7 +127,8 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
   const gridX = shapeInfo.gridX ?? clampInt(obj.gridX, 1, 7, fallback.gridX);
   const gridY = shapeInfo.gridY ?? clampInt(obj.gridY, 1, 7, fallback.gridY);
 
-  let id = typeof obj.id === 'string' && obj.id.trim().length > 0 ? obj.id.trim() : fallback.id;
+  const rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
+  let id = /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : fallback.id;
   if (usedIds) {
     while (usedIds.has(id)) {
       id = `bin-${Math.random().toString(36).slice(2, 8)}`;
@@ -100,6 +149,7 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
       : Number.isFinite(Number(obj.drawerY)) && Number(obj.drawerY) >= 0
         ? Math.round(Number(obj.drawerY))
         : null;
+  const drawerLayer: DrawerLayer = obj.drawerLayer === 1 ? 1 : 0;
 
   return createDefaultBin({
     id,
@@ -111,17 +161,22 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
     customU: clampInt(obj.customU, 2, 12, fallback.customU),
     useCustomU: typeof obj.useCustomU === 'boolean' ? obj.useCustomU : fallback.useCustomU,
     stackable: typeof obj.stackable === 'boolean' ? obj.stackable : fallback.stackable,
-    notches: obj.notches !== undefined ? sanitizeNotches(obj.notches) : { ...fallback.notches },
+    notches: clampNotchesForBin(
+      { gridX, gridY, cells: shapeInfo.cells },
+      obj.notches !== undefined ? sanitizeNotches(obj.notches) : { ...fallback.notches },
+    ),
     dividersX: clampInt(obj.dividersX, 1, 6, fallback.dividersX),
     dividersY: clampInt(obj.dividersY, 1, 6, fallback.dividersY),
     floorScoop: typeof obj.floorScoop === 'boolean' ? obj.floorScoop : fallback.floorScoop,
     floorScoopFull: typeof obj.floorScoopFull === 'boolean' ? obj.floorScoopFull : fallback.floorScoopFull,
     labelShelf: typeof obj.labelShelf === 'boolean' ? obj.labelShelf : fallback.labelShelf,
     labelShelfFull: typeof obj.labelShelfFull === 'boolean' ? obj.labelShelfFull : fallback.labelShelfFull,
+    labelText: sanitizeLabelText(obj.labelText ?? fallback.labelText),
     quantity: clampInt(obj.quantity, 1, 20, fallback.quantity),
     color: sanitizeColor(obj.color, fallback.color),
     drawerX: drawerX !== null && drawerY !== null ? drawerX : null,
     drawerY: drawerX !== null && drawerY !== null ? drawerY : null,
+    drawerLayer,
   });
 }
 
@@ -138,6 +193,7 @@ export function createInitialState(): ProjectState {
       color: FILAMENT_COLORS[0],
       drawerX: 0,
       drawerY: 0,
+      drawerLayer: 0,
     }),
     createDefaultBin({
       id: 'bin-starter-2',
@@ -150,6 +206,7 @@ export function createInitialState(): ProjectState {
       color: FILAMENT_COLORS[1],
       drawerX: 2,
       drawerY: 0,
+      drawerLayer: 0,
     }),
     createDefaultBin({
       id: 'bin-starter-3',
@@ -165,11 +222,13 @@ export function createInitialState(): ProjectState {
       color: FILAMENT_COLORS[2],
       drawerX: 2,
       drawerY: 1,
+      drawerLayer: 0,
     }),
   ];
 
   return {
     mode: 'single',
+    workflowStep: 'plan',
     heightSystem: 'trycer',
     previewMode: 'drawer',
     bedPresetId: 'medium',
@@ -182,6 +241,10 @@ export function createInitialState(): ProjectState {
     drawerUnit: 'mm',
     drawTool: 'paint',
     autofillStrategy: 'balanced',
+    activeLayer: 0,
+    explodeLayers: false,
+    baseplate: { ...DEFAULT_BASEPLATE_CONFIG },
+    labelStyle: { ...DEFAULT_LABEL_STYLE },
     selectedBinId: starterBins[0].id,
     singleBin: createDefaultBin({
       id: 'single-main',
@@ -209,6 +272,8 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
   const obj = raw as Partial<ProjectState>;
 
   const mode: AppMode = obj.mode === 'multi' ? 'multi' : 'single';
+  const workflowStep: WorkflowStep =
+    obj.workflowStep === 'configure' || obj.workflowStep === 'export' ? obj.workflowStep : 'plan';
   const heightSystem: HeightSystem = obj.heightSystem === 'standard' ? 'standard' : 'trycer';
   const previewMode: PreviewMode = obj.previewMode === 'plates' ? 'plates' : 'drawer';
   const bedPresetId: BedPresetId =
@@ -221,6 +286,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     obj.autofillStrategy === 'large' || obj.autofillStrategy === 'compact'
       ? obj.autofillStrategy
       : 'balanced';
+  const activeLayer: DrawerLayer = obj.activeLayer === 1 ? 1 : 0;
 
   const legacyCols = clampInt(obj.drawerCols, 1, MAX_DRAWER_CELLS, fallback.drawerCols);
   const legacyRows = clampInt(obj.drawerRows, 1, MAX_DRAWER_CELLS, fallback.drawerRows);
@@ -264,6 +330,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
 
   return {
     mode,
+    workflowStep,
     heightSystem,
     previewMode,
     bedPresetId,
@@ -276,6 +343,10 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     drawerUnit,
     drawTool,
     autofillStrategy,
+    activeLayer,
+    explodeLayers: Boolean(obj.explodeLayers),
+    baseplate: sanitizeBaseplate(obj.baseplate),
+    labelStyle: sanitizeLabelStyle(obj.labelStyle),
     selectedBinId,
     singleBin: sanitizeBin(obj.singleBin, fallback.singleBin),
     bins,

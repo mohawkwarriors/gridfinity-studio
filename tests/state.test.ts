@@ -73,4 +73,73 @@ describe('Project State Sanitizer', () => {
     expect(clean.bins[1].notches).toEqual({ north: true, south: false, east: false, west: false });
     expect(clean.selectedBinId).toBe(clean.bins[0].id);
   });
+
+  it('rejects CSS/XSS metacharacters in bin.id and clamps v2 baseplate, layer, and label fields', () => {
+    const clean = sanitizeProjectState({
+      mode: 'multi',
+      workflowStep: 'bogus',
+      activeLayer: 99,
+      baseplate: { enabled: 1, style: 'unknown', includeSpacers: false, spacerAlignment: 'weird' },
+      labelStyle: { mode: 'bad', align: 'right', fontSizeMm: 99, embossHeightMm: 5.0 },
+      bins: [
+        {
+          id: '"><img src=x onerror=alert(1)>',
+          gridX: 2,
+          gridY: 2,
+          drawerLayer: 7,
+          labelText: '  M3\tBOLTS\n\u0007  ',
+        },
+      ],
+    });
+
+    expect(clean.workflowStep).toBe('plan');
+    expect(clean.activeLayer).toBe(0);
+    expect(clean.baseplate.enabled).toBe(true);
+    expect(clean.baseplate.style).toBe('skeleton');
+    expect(clean.baseplate.includeSpacers).toBe(false);
+    expect(clean.baseplate.spacerAlignment).toBe('centered');
+    expect(clean.labelStyle.mode).toBe('embossed');
+    expect(clean.labelStyle.align).toBe('center');
+    expect(clean.labelStyle.fontSizeMm).toBe(7);
+    expect(clean.labelStyle.embossHeightMm).toBe(0.5);
+    expect(clean.bins[0].id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(clean.bins[0].drawerLayer).toBe(0);
+    expect(clean.bins[0].labelText).toBe('M3 BOLTS');
+  });
+
+  it('strips side notches from 1x1 bins and 1-unit-wide walls during sanitization', () => {
+    const clean = sanitizeProjectState({
+      mode: 'multi',
+      singleBin: {
+        gridX: 1,
+        gridY: 1,
+        notches: { north: true, south: true, east: true, west: true },
+      },
+      bins: [
+        {
+          id: 'b-1x1',
+          gridX: 1,
+          gridY: 1,
+          notches: { north: true, south: true, east: true, west: true },
+        },
+        {
+          id: 'b-4x1',
+          gridX: 4,
+          gridY: 1,
+          notches: { north: true, south: true, east: true, west: true },
+        },
+        {
+          id: 'b-1x3',
+          gridX: 1,
+          gridY: 3,
+          notches: { north: true, south: true, east: true, west: true },
+        },
+      ],
+    });
+
+    expect(clean.singleBin.notches).toEqual({ north: false, south: false, east: false, west: false });
+    expect(clean.bins[0].notches).toEqual({ north: false, south: false, east: false, west: false });
+    expect(clean.bins[1].notches).toEqual({ north: true, south: true, east: false, west: false });
+    expect(clean.bins[2].notches).toEqual({ north: false, south: false, east: true, west: true });
+  });
 });

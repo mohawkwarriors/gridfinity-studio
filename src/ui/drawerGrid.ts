@@ -1,5 +1,7 @@
+import { getCellSupportMap, type CellSupportInfo } from '../core/layerUtils';
 import {
   cellKey,
+  clampNotchesForBin,
   compactShapeTag,
   describeBinShape,
   fillInteriorHoles,
@@ -10,7 +12,7 @@ import {
   normalizeShapeCells,
   pickLabelAnchorCell,
 } from '../core/shapeUtils';
-import type { BinConfig, CellCoord, DrawerDrawTool, HeightSystem } from '../core/types';
+import type { BinConfig, CellCoord, DrawerDrawTool, DrawerLayer, HeightSystem } from '../core/types';
 
 export interface DrawerGridCallbacks {
   onSelectBin: (binId: string) => void;
@@ -23,12 +25,32 @@ export interface DrawerGridCallbacks {
   ) => void;
 }
 
+export interface DrawerGridLayerOptions {
+  activeLayer?: DrawerLayer;
+  allBins?: BinConfig[];
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 /**
- * Builds a fast lookup set of all drawer grid cells occupied by placed bins.
+ * Builds a fast lookup set of all drawer grid cells occupied by placed bins (optionally filtered by layer).
  */
-function buildOccupiedSet(bins: BinConfig[], cols: number, rows: number, ignoreBinId?: string): Set<string> {
+function buildOccupiedSet(
+  bins: BinConfig[],
+  cols: number,
+  rows: number,
+  ignoreBinId?: string,
+  layer?: DrawerLayer,
+): Set<string> {
   const occupied = new Set<string>();
   for (const b of bins) {
+    if (layer !== undefined && (b.drawerLayer ?? 0) !== layer) continue;
     if (b.id === ignoreBinId) continue;
     if (!isBinInsideDrawer(b, cols, rows)) continue;
     for (const [gx, gy] of getBinOccupiedDrawerCells(b)) {
@@ -47,9 +69,10 @@ export function isDrawerCellsFree(
   rows: number,
   cells: CellCoord[],
   ignoreBinId?: string,
+  layer?: DrawerLayer,
 ): boolean {
   if (cells.length === 0) return false;
-  const occupied = buildOccupiedSet(bins, cols, rows, ignoreBinId);
+  const occupied = buildOccupiedSet(bins, cols, rows, ignoreBinId, layer);
   for (const [x, y] of cells) {
     if (x < 0 || y < 0 || x >= cols || y >= rows) return false;
     if (occupied.has(cellKey(x, y))) return false;
@@ -69,9 +92,10 @@ export function isDrawerRegionFree(
   w: number,
   h: number,
   ignoreBinId?: string,
+  layer?: DrawerLayer,
 ): boolean {
   if (x < 0 || y < 0 || x + w > cols || y + h > rows) return false;
-  const occupied = buildOccupiedSet(bins, cols, rows, ignoreBinId);
+  const occupied = buildOccupiedSet(bins, cols, rows, ignoreBinId, layer);
   for (let dy = 0; dy < h; dy++) {
     for (let dx = 0; dx < w; dx++) {
       if (occupied.has(cellKey(x + dx, y + dy))) return false;
@@ -91,8 +115,9 @@ export function findOpenDrawerSlot(
   h: number,
   ignoreBinId?: string,
   localCells?: CellCoord[],
+  layer?: DrawerLayer,
 ): { x: number; y: number } | null {
-  const occupied = buildOccupiedSet(bins, cols, rows, ignoreBinId);
+  const occupied = buildOccupiedSet(bins, cols, rows, ignoreBinId, layer);
   for (let y = 0; y <= rows - h; y++) {
     for (let x = 0; x <= cols - w; x++) {
       let fits = true;
@@ -141,8 +166,8 @@ function orthogonalSteps(x0: number, y0: number, x1: number, y1: number): CellCo
 }
 
 /**
- * Renders an interactive 2D Gridfinity drawer layout supporting click-and-drag
- * freeform polyomino painting (L-shapes, T-shapes, U-shapes, etc.) and box drawing.
+ * Renders an interactive 2D Gridfinity drawer layout supporting 2-layer stacked planning,
+ * click-and-drag freeform polyomino painting (L/T/U/Z/+), box drawing, and uniform bin labels.
  */
 export function renderDrawerGrid(
   container: HTMLElement,
@@ -153,17 +178,42 @@ export function renderDrawerGrid(
   heightSystem: HeightSystem,
   drawTool: DrawerDrawTool,
   callbacks: DrawerGridCallbacks,
+  layerOpts: DrawerGridLayerOptions = {},
 ): void {
   container.innerHTML = '';
+
+  const activeLayer: DrawerLayer = layerOpts.activeLayer ?? 0;
+  const allBins = layerOpts.allBins ?? bins;
+  const layerBins = allBins.filter((b) => (b.drawerLayer ?? 0) === activeLayer);
+  const bottomBins = allBins.filter((b) => (b.drawerLayer ?? 0) === 0);
+  const topBins = allBins.filter((b) => (b.drawerLayer ?? 0) === 1);
+
+  const supportMap: Map<string, CellSupportInfo> | null =
+    activeLayer === 1 ? getCellSupportMap(allBins, cols, rows, heightSystem) : null;
+  const topOccupiedSet = buildOccupiedSet(topBins, cols, rows);
 
   const isDense = cols > 8 || rows > 6;
   const board = document.createElement('div');
   board.className = isDense ? 'drawer-board dense' : 'drawer-board';
+  if (activeLayer === 1) board.classList.add('layer-top-mode');
   board.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
   board.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
   board.style.aspectRatio = `${cols} / ${rows}`;
 
-  const occupiedSet = buildOccupiedSet(bins, cols, rows);
+  const occupiedSet = buildOccupiedSet(layerBins, cols, rows);
+
+  const isCellsValidForActiveLayer = (cells: CellCoord[]): boolean => {
+    if (!isDrawerCellsFree(layerBins, cols, rows, cells)) return false;
+    if (activeLayer === 0 || !supportMap) return true;
+    let expectedZ: number | null = null;
+    for (const [cx, cy] of cells) {
+      const sup = supportMap.get(cellKey(cx, cy));
+      if (!sup || !sup.canStack) return false;
+      if (expectedZ === null) expectedZ = sup.stackZ;
+      else if (Math.abs(sup.stackZ - expectedZ) > 0.05) return false;
+    }
+    return expectedZ !== null;
+  };
 
   // Drag-to-create state
   let activeMode: DrawerDrawTool | null = null;
@@ -172,6 +222,7 @@ export function renderDrawerGrid(
   let dragEnd: { x: number; y: number } | null = null;
   let strokeCells: CellCoord[] = [];
   let strokeSet = new Set<string>();
+  let strokeAnchorZ: number | null = null;
   let lastPaintCell: { x: number; y: number } | null = null;
   let previewNodes: HTMLElement[] = [];
 
@@ -193,6 +244,14 @@ export function renderDrawerGrid(
     return { x, y };
   };
 
+  const buildRectCells = (x0: number, y0: number, w: number, h: number): CellCoord[] => {
+    const out: CellCoord[] = [];
+    for (let dy = 0; dy < h; dy++) {
+      for (let dx = 0; dx < w; dx++) out.push([x0 + dx, y0 + dy]);
+    }
+    return out;
+  };
+
   const renderStrokePreview = () => {
     clearPreviewNodes();
     if (!activeMode) return;
@@ -202,13 +261,14 @@ export function renderDrawerGrid(
       const y0 = Math.min(dragStart.y, dragEnd.y);
       const w = Math.min(7, Math.abs(dragEnd.x - dragStart.x) + 1);
       const h = Math.min(7, Math.abs(dragEnd.y - dragStart.y) + 1);
-      const valid = isDrawerRegionFree(bins, cols, rows, x0, y0, w, h);
+      const rectCells = buildRectCells(x0, y0, w, h);
+      const valid = isCellsValidForActiveLayer(rectCells);
 
       const previewEl = document.createElement('div');
       previewEl.className = valid ? 'drawer-drag-preview' : 'drawer-drag-preview invalid';
       previewEl.style.gridColumn = `${x0 + 1} / span ${w}`;
       previewEl.style.gridRow = `${rows - (y0 + h) + 1} / span ${h}`;
-      previewEl.textContent = valid ? `${w}×${h}` : 'Overlap';
+      previewEl.textContent = valid ? `${w}×${h}` : activeLayer === 1 ? 'Need L1 Half' : 'Overlap';
       board.appendChild(previewEl);
       previewNodes.push(previewEl);
       return;
@@ -235,7 +295,10 @@ export function renderDrawerGrid(
         el.style.gridColumn = String(cx + 1);
         el.style.gridRow = String(rows - cy);
         if (cellKey(cx, cy) === anchorAbsKey) {
-          el.innerHTML = `<span class="drag-cell-tag">${previewLabel}</span>`;
+          const span = document.createElement('span');
+          span.className = 'drag-cell-tag';
+          span.textContent = previewLabel;
+          el.appendChild(span);
         }
         board.appendChild(el);
         previewNodes.push(el);
@@ -249,7 +312,12 @@ export function renderDrawerGrid(
     if (occupiedSet.has(k)) return false;
     if (strokeSet.has(k)) return true;
 
-    // Must keep bounding box within 7×7 Gridfinity max bin span
+    if (activeLayer === 1 && supportMap) {
+      const sup = supportMap.get(k);
+      if (!sup || !sup.canStack) return false;
+      if (strokeAnchorZ !== null && Math.abs(sup.stackZ - strokeAnchorZ) > 0.05) return false;
+    }
+
     let minX = x;
     let maxX = x;
     let minY = y;
@@ -262,7 +330,6 @@ export function renderDrawerGrid(
     }
     if (maxX - minX + 1 > 7 || maxY - minY + 1 > 7) return false;
 
-    // Must be 4-adjacent to at least one existing stroke cell
     return (
       strokeSet.has(cellKey(x + 1, y)) ||
       strokeSet.has(cellKey(x - 1, y)) ||
@@ -278,6 +345,7 @@ export function renderDrawerGrid(
     dragEnd = null;
     strokeCells = [];
     strokeSet.clear();
+    strokeAnchorZ = null;
     lastPaintCell = null;
     clearPreviewNodes();
   };
@@ -293,7 +361,7 @@ export function renderDrawerGrid(
       const y0 = Math.min(dragStart.y, dragEnd.y);
       const w = Math.min(7, Math.abs(dragEnd.x - dragStart.x) + 1);
       const h = Math.min(7, Math.abs(dragEnd.y - dragStart.y) + 1);
-      const valid = isDrawerRegionFree(bins, cols, rows, x0, y0, w, h);
+      const valid = isCellsValidForActiveLayer(buildRectCells(x0, y0, w, h));
       cancelDrag();
       if (valid) {
         callbacks.onCreateShapeAt(x0, y0, w, h, undefined);
@@ -305,10 +373,10 @@ export function renderDrawerGrid(
       const raw = strokeCells.slice();
       cancelDrag();
 
-      // Fill any enclosed interior holes if all hole cells are free
+      // Fill interior holes ONLY when every hole cell is also valid on the active layer (including L2 support!)
       const filled = fillInteriorHoles(raw);
-      const useCells = isDrawerCellsFree(bins, cols, rows, filled) ? filled : raw;
-      if (!isDrawerCellsFree(bins, cols, rows, useCells)) return;
+      const useCells = isCellsValidForActiveLayer(filled) ? filled : raw;
+      if (!isCellsValidForActiveLayer(useCells)) return;
 
       const norm = normalizeShapeCells(useCells);
       if (norm.gridX > 7 || norm.gridY > 7) return;
@@ -326,12 +394,24 @@ export function renderDrawerGrid(
     cancelDrag();
   };
 
-  // Base empty cells (row 0 = bottom / South front of drawer, matching 3D +Y North / -Y South)
+  // Base empty cells (row 0 = bottom / South front of drawer)
   for (let visualRow = 0; visualRow < rows; visualRow++) {
     const y = rows - 1 - visualRow;
     for (let x = 0; x < cols; x++) {
       const cell = document.createElement('div');
       cell.className = 'drawer-cell';
+      if (activeLayer === 1 && supportMap) {
+        const sup = supportMap.get(cellKey(x, y));
+        if (sup && sup.canStack) {
+          cell.classList.add('stackable-support');
+          cell.title = 'Stackable Layer 1 support — drag to draw a Layer 2 tray';
+        } else {
+          cell.classList.add('blocked-support');
+          cell.title = sup
+            ? 'Blocked — Layer 1 tray below is Full height or non-stackable'
+            : 'No Layer 1 tray underneath';
+        }
+      }
       cell.dataset.x = String(x);
       cell.dataset.y = String(y);
       cell.style.gridColumn = String(x + 1);
@@ -340,11 +420,36 @@ export function renderDrawerGrid(
     }
   }
 
+  // On Layer 2, render muted ghost silhouettes of Layer 1 trays underneath for spatial orientation
+  if (activeLayer === 1) {
+    for (const b of bottomBins) {
+      if (!isBinInsideDrawer(b, cols, rows)) continue;
+      const dx = b.drawerX!;
+      const dy = b.drawerY!;
+      const sup = supportMap?.get(cellKey(dx + getBinCells(b)[0][0], dy + getBinCells(b)[0][1]));
+      const stackable = Boolean(sup?.canStack);
+      for (const [cx, cy] of getBinCells(b)) {
+        const ghost = document.createElement('div');
+        ghost.className = stackable ? 'drawer-underlay-cell stackable' : 'drawer-underlay-cell blocked';
+        ghost.style.gridColumn = String(dx + cx + 1);
+        ghost.style.gridRow = String(rows - (dy + cy));
+        ghost.style.setProperty('--underlay-color', b.color);
+        board.appendChild(ghost);
+      }
+    }
+  }
+
   board.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('.drawer-bin-tile, .drawer-bin-cell')) return;
     const startCell = pointerToCell(e.clientX, e.clientY);
-    if (occupiedSet.has(cellKey(startCell.x, startCell.y))) return;
+    const k = cellKey(startCell.x, startCell.y);
+    if (occupiedSet.has(k)) return;
+    if (activeLayer === 1 && supportMap) {
+      const sup = supportMap.get(k);
+      if (!sup || !sup.canStack) return;
+      strokeAnchorZ = sup.stackZ;
+    }
 
     e.preventDefault();
     activePointerId = e.pointerId;
@@ -360,7 +465,7 @@ export function renderDrawerGrid(
 
     if (activeMode === 'paint') {
       strokeCells = [[startCell.x, startCell.y]];
-      strokeSet = new Set([cellKey(startCell.x, startCell.y)]);
+      strokeSet = new Set([k]);
       lastPaintCell = startCell;
     }
     renderStrokePreview();
@@ -410,8 +515,8 @@ export function renderDrawerGrid(
 
   board.addEventListener('pointercancel', cancelDrag);
 
-  // Render placed bins (rectangular bins as single tile; custom polyominoes as fused per-cell silhouettes)
-  for (const bin of bins) {
+  // Render placed bins for activeLayer
+  for (const bin of layerBins) {
     if (!isBinInsideDrawer(bin, cols, rows)) continue;
     const dx = bin.drawerX!;
     const dy = bin.drawerY!;
@@ -423,6 +528,17 @@ export function renderDrawerGrid(
           : 'H'
         : `${bin.useCustomU ? bin.customU : bin.heightPreset === 'full' ? 6 : 3}U`;
 
+    const hasUpperOverlay =
+      activeLayer === 0 &&
+      getBinOccupiedDrawerCells(bin).some(([gx, gy]) => topOccupiedSet.has(cellKey(gx, gy)));
+
+    const cleanLabel = (bin.labelText ?? '').trim();
+    const safeLabelHtml = cleanLabel
+      ? `<span class="tile-label" data-tile-label="${escapeHtml(bin.id)}">${escapeHtml(cleanLabel)}</span>`
+      : `<span class="tile-label" data-tile-label="${escapeHtml(bin.id)}" style="display:none"></span>`;
+
+    const effNotches = clampNotchesForBin(bin, bin.notches);
+
     if (!isCustomShapeBin(bin)) {
       const item = document.createElement('button');
       item.type = 'button';
@@ -432,16 +548,19 @@ export function renderDrawerGrid(
       item.style.gridColumn = `${dx + 1} / span ${bin.gridX}`;
       item.style.gridRow = `${rows - (dy + bin.gridY) + 1} / span ${bin.gridY}`;
       item.style.setProperty('--tile-color', bin.color);
+      item.title = `${cleanLabel ? `${cleanLabel} · ` : ''}${bin.gridX}×${bin.gridY} · ${hTag}`;
 
       const notchHtml = [
-        bin.notches.north ? '<span class="tile-notch north"></span>' : '',
-        bin.notches.south ? '<span class="tile-notch south"></span>' : '',
-        bin.notches.east ? '<span class="tile-notch east"></span>' : '',
-        bin.notches.west ? '<span class="tile-notch west"></span>' : '',
+        effNotches.north ? '<span class="tile-notch north"></span>' : '',
+        effNotches.south ? '<span class="tile-notch south"></span>' : '',
+        effNotches.east ? '<span class="tile-notch east"></span>' : '',
+        effNotches.west ? '<span class="tile-notch west"></span>' : '',
       ].join('');
 
       item.innerHTML = `
         ${notchHtml}
+        ${hasUpperOverlay ? '<span class="tile-l2-pip" title="Has Layer 2 tray stacked above">L2</span>' : ''}
+        ${safeLabelHtml}
         <span class="tile-size">${bin.gridX}×${bin.gridY}</span>
         <span class="tile-meta">${hTag}${bin.quantity > 1 ? ` · ×${bin.quantity}` : ''}</span>
       `;
@@ -453,8 +572,6 @@ export function renderDrawerGrid(
 
       board.appendChild(item);
     } else {
-      // Custom polyomino (L-shape, T-shape, U-shape, etc.) rendered as seamless fused cell pieces
-      // so empty interior-crook cells remain completely unobstructed for drawing interlocking trays!
       const localCells = getBinCells(bin);
       const localSet = new Set(localCells.map(([cx, cy]) => cellKey(cx, cy)));
       const anchor = pickLabelAnchorCell(localCells);
@@ -481,21 +598,22 @@ export function renderDrawerGrid(
         piece.style.gridColumn = String(dx + cx + 1);
         piece.style.gridRow = String(rows - (dy + cy));
         piece.style.setProperty('--tile-color', bin.color);
-        piece.title = `${describeBinShape(bin)} · ${hTag}`;
+        piece.title = `${cleanLabel ? `${cleanLabel} · ` : ''}${describeBinShape(bin)} · ${hTag}`;
 
         const notchHtml = [
-          !hasN && bin.notches.north ? '<span class="tile-notch north"></span>' : '',
-          !hasS && bin.notches.south ? '<span class="tile-notch south"></span>' : '',
-          !hasE && bin.notches.east ? '<span class="tile-notch east"></span>' : '',
-          !hasW && bin.notches.west ? '<span class="tile-notch west"></span>' : '',
+          !hasN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
+          !hasS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
+          !hasE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
+          !hasW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
         ].join('');
 
         const isAnchor = cellKey(cx, cy) === anchorKey;
         piece.innerHTML = `
           ${notchHtml}
+          ${isAnchor && hasUpperOverlay ? '<span class="tile-l2-pip" title="Has Layer 2 tray stacked above">L2</span>' : ''}
           ${
             isAnchor
-              ? `<span class="tile-size">${shapeTag}</span><span class="tile-meta">${hTag}</span>`
+              ? `${safeLabelHtml}<span class="tile-size">${shapeTag}</span><span class="tile-meta">${hTag}</span>`
               : ''
           }
         `;

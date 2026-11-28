@@ -1,4 +1,11 @@
-import type { BedPreset, BedPresetId, BinConfig, HeightSystem } from './types';
+import type {
+  BaseplateConfig,
+  BedPreset,
+  BedPresetId,
+  BinConfig,
+  HeightSystem,
+  LabelStyleConfig,
+} from './types';
 
 /** Official Gridfinity dimensional constants (millimeters) */
 export const GF = {
@@ -27,6 +34,21 @@ export const GF = {
   FOOT_RADIUS_BOTTOM: 0.8, // 3.75 - 2.95 = 0.8 mm
   FOOT_RADIUS_MID: 1.6,    // 3.75 - 2.15 = 1.6 mm
   FOOT_RADIUS_TOP: 3.75,
+
+  /**
+   * Standard Gridfinity baseplate socket profile.
+   * Matches the foot taper with 0.1 mm vertical clearance so bins seat flush.
+   */
+  BASEPLATE_HEIGHT: 4.65,
+  BASEPLATE_SOLID_FLOOR: 2.0,
+  BASEPLATE_TOP_FLAT: 0.25,        // 42.0 - 2*0.25 = 41.5 mm top socket opening
+  BASEPLATE_LOWER_CHAMFER: 0.7,    // z = 0.0 -> 0.7 (opening 35.8 -> 37.2 mm)
+  BASEPLATE_VERT_H: 1.8,           // z = 0.7 -> 2.5 (opening 37.2 mm)
+  BASEPLATE_UPPER_CHAMFER: 2.15,   // z = 2.5 -> 4.65 (opening 37.2 -> 41.5 mm)
+  BASEPLATE_OUTER_RADIUS: 4.0,
+  SPACER_MIN_MM: 1.5,
+  SPACER_CLEARANCE_MM: 0.4,
+  EXPLODE_GAP_MM: 28.0,
 
   /**
    * Stacking lip profile above body rim (z_body to z_body + 4.4 mm).
@@ -65,6 +87,27 @@ export const GF = {
   PACK_MARGIN: 6.0,
   PACK_GAP: 5.0,
 } as const;
+
+export const DEFAULT_BASEPLATE_CONFIG: BaseplateConfig = {
+  enabled: false,
+  style: 'skeleton',
+  includeSpacers: true,
+  spacerAlignment: 'centered',
+  includeInPlates: true,
+};
+
+export const DEFAULT_LABEL_STYLE: LabelStyleConfig = {
+  mode: 'embossed',
+  align: 'center',
+  fontSizeMm: 5.2,
+  embossHeightMm: 0.4,
+  shelfFull: true,
+  amsMultiColor: true,
+  amsLabelColor: '#FFFFFF',
+};
+
+export const BASEPLATE_PREVIEW_COLOR = '#cfc7ba';
+export const SPACER_PREVIEW_COLOR = '#bdb3a3';
 
 export const BED_PRESETS: Record<BedPresetId, BedPreset> = {
   small: {
@@ -114,6 +157,17 @@ export const FILAMENT_COLORS = [
   '#4e7a78', // Mineral Teal
   '#8c7e6d', // Warm Travertine
 ];
+
+export function getBaseplateFloorZ(baseplate: Pick<BaseplateConfig, 'enabled' | 'style'>): number {
+  if (!baseplate.enabled || baseplate.style === 'skeleton') return 0;
+  return GF.BASEPLATE_SOLID_FLOOR;
+}
+
+export function getBaseplateTotalHeight(style: BaseplateConfig['style']): number {
+  return style === 'solid'
+    ? GF.BASEPLATE_HEIGHT + GF.BASEPLATE_SOLID_FLOOR
+    : GF.BASEPLATE_HEIGHT;
+}
 
 export function computeBinHeights(
   bin: Pick<BinConfig, 'heightPreset' | 'useCustomU' | 'customU' | 'stackable'>,
@@ -166,10 +220,12 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
     floorScoopFull: true,
     labelShelf: false,
     labelShelfFull: true,
+    labelText: '',
     quantity: 1,
     color: FILAMENT_COLORS[0],
     drawerX: null,
     drawerY: null,
+    drawerLayer: 0,
     ...overrides,
   };
 }

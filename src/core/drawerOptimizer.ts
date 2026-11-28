@@ -1,5 +1,6 @@
 import { FILAMENT_COLORS, GF, createDefaultBin } from './constants';
 import {
+  cellKey,
   describeBinShape,
   getBinCells,
   isCustomShapeBin,
@@ -10,6 +11,7 @@ import type {
   BedPreset,
   BinConfig,
   CellCoord,
+  DrawerLayer,
   DrawerUnit,
   HeightPreset,
   HeightSystem,
@@ -53,6 +55,9 @@ export interface AutofillOptions {
   stackable: boolean;
   useCustomU?: boolean;
   customU?: number;
+  targetLayer?: DrawerLayer;
+  /** Optional map of cellKey(x,y) -> stackZ for Layer 2 uniform-support autofill */
+  supportZMap?: Map<string, number>;
 }
 
 export interface AutofillResult {
@@ -83,6 +88,7 @@ export function computeDrawerFit(
   depthMm: number,
   heightMm: number | null,
   stackable = true,
+  baseplateFloorZ = 0,
 ): DrawerFitInfo {
   const safeW = Math.max(10, Number.isFinite(widthMm) ? widthMm : 252);
   const safeD = Math.max(10, Number.isFinite(depthMm) ? depthMm : 168);
@@ -99,15 +105,15 @@ export function computeDrawerFit(
   const slackWidthMm = Math.max(0, Math.round((safeW - gridWidthMm) * 10) / 10);
   const slackDepthMm = Math.max(0, Math.round((safeD - gridDepthMm) * 10) / 10);
 
-  const fullNeeded = stackable ? GF.TRYCER_FULL_TOTAL : GF.TRYCER_FULL_TOTAL - GF.LIP_HEIGHT;
-  const halfNeeded = stackable ? GF.TRYCER_HALF_TOTAL : GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT;
+  const fullNeeded = (stackable ? GF.TRYCER_FULL_TOTAL : GF.TRYCER_FULL_TOTAL - GF.LIP_HEIGHT) + baseplateFloorZ;
+  const halfNeeded = (stackable ? GF.TRYCER_HALF_TOTAL : GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT) + baseplateFloorZ;
   const fitsTrycerFull = safeH === null || safeH + 1e-4 >= fullNeeded;
   const fitsTrycerHalf = safeH === null || safeH + 1e-4 >= halfNeeded;
 
   let maxStandardU: number | null = null;
   if (safeH !== null) {
     const lip = stackable ? GF.LIP_HEIGHT : 0;
-    maxStandardU = Math.max(0, Math.floor((safeH - lip + 1e-4) / GF.UNIT_Z));
+    maxStandardU = Math.max(0, Math.floor((safeH - baseplateFloorZ - lip + 1e-4) / GF.UNIT_Z));
   }
 
   return {
@@ -250,16 +256,61 @@ function scoreCellsPlacement(
   return contact * 3.0 - positionPenalty - sliverPenalty - rotPenalty;
 }
 
+function hasUniformSupportZ(
+  supportZMap: Map<string, number>,
+  ox: number,
+  oy: number,
+  cells: CellCoord[],
+): boolean {
+  let expectedZ: number | null = null;
+  for (const [cx, cy] of cells) {
+    const z = supportZMap.get(cellKey(ox + cx, oy + cy));
+    if (z === undefined) return false;
+    if (expectedZ === null) expectedZ = z;
+    else if (Math.abs(z - expectedZ) > 0.05) return false;
+  }
+  return expectedZ !== null;
+}
+
+function rectHasUniformSupportZ(
+  supportZMap: Map<string, number>,
+  ox: number,
+  oy: number,
+  w: number,
+  h: number,
+): boolean {
+  let expectedZ: number | null = null;
+  for (let dy = 0; dy < h; dy++) {
+    for (let dx = 0; dx < w; dx++) {
+      const z = supportZMap.get(cellKey(ox + dx, oy + dy));
+      if (z === undefined) return false;
+      if (expectedZ === null) expectedZ = z;
+      else if (Math.abs(z - expectedZ) > 0.05) return false;
+    }
+  }
+  return expectedZ !== null;
+}
+
 /**
- * Repacks all existing bins (both rectangles and custom polyominoes like L-shapes) tightly
+ * Optimally packs all existing bins (both rectangular and custom L/T/U/Z/+ polyominoes)
  * inside a `cols × rows` drawer grid, trying 90°/180°/270° rotations when beneficial.
  */
 export function optimizeDrawerLayout(
   bins: BinConfig[],
   cols: number,
   rows: number,
+  supportZMap?: Map<string, number>,
 ): OptimizeResult {
   const grid: boolean[][] = Array.from({ length: rows }, () => new Array<boolean>(cols).fill(false));
+  if (supportZMap) {
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        if (!supportZMap.has(cellKey(x, y))) {
+          grid[y][x] = true;
+        }
+      }
+    }
+  }
 
   // Place custom shapes & largest bins first for tight interlocking packing
   const order = bins.map((b, idx) => ({ bin: b, idx, cellCount: getBinCells(b).length }));
@@ -276,6 +327,7 @@ export function optimizeDrawerLayout(
   const out: BinConfig[] = new Array(bins.length);
   let placedCount = 0;
   let unplacedCount = 0;
+  let placedCells = 0;
 
   for (const { bin, idx } of order) {
     const custom = isCustomShapeBin(bin);
@@ -310,6 +362,7 @@ export function optimizeDrawerLayout(
       for (let y = 0; y <= rows - ori.h; y++) {
         for (let x = 0; x <= cols - ori.w; x++) {
           if (!canPlaceCellsInGrid(grid, cols, rows, x, y, ori.cells)) continue;
+          if (supportZMap && !hasUniformSupportZ(supportZMap, x, y, ori.cells)) continue;
           const score = scoreCellsPlacement(grid, cols, rows, x, y, ori.w, ori.h, ori.cells, ori.turns);
           if (!best || score > best.score) {
             best = { x, y, w: ori.w, h: ori.h, cells: ori.cells, turns: ori.turns, score };
@@ -320,6 +373,7 @@ export function optimizeDrawerLayout(
 
     if (best) {
       markCellsInGrid(grid, best.x, best.y, best.cells, true);
+      placedCells += best.cells.length;
       const oddTurn = best.turns % 2 === 1;
       const nextBin: BinConfig = {
         ...bin,
@@ -353,8 +407,8 @@ export function optimizeDrawerLayout(
     bins: out,
     placedCount,
     unplacedCount,
-    filledCells: countFilledCells(grid),
-    totalCells: cols * rows,
+    filledCells: supportZMap ? placedCells : countFilledCells(grid),
+    totalCells: supportZMap ? supportZMap.size : cols * rows,
   };
 }
 
@@ -387,13 +441,11 @@ function scoreAutofillCandidate(
   else if (remH >= 2) remainderScore += 4;
 
   if (strategy === 'large') {
-    // Maximize bin area to minimize piece count & wall filament waste
     const shapeBonus = aspect <= 2 ? 4 : -2;
     return area * 12 + remainderScore + shapeBonus;
   }
 
   if (strategy === 'compact') {
-    // Prefer 2×1, 1×2, 2×2 small-parts compartments; avoid oversized trays
     let pref = 0;
     if ((w === 2 && h === 1) || (w === 1 && h === 2)) pref = 26;
     else if (w === 2 && h === 2) pref = 24;
@@ -403,7 +455,6 @@ function scoreAutofillCandidate(
     return pref + remainderScore;
   }
 
-  // 'balanced' default: practical mix of 3×2, 2×2, 4×1/3×1, and 2×1 bins
   let pref = 0;
   if ((w === 3 && h === 2) || (w === 2 && h === 3)) pref = 36;
   else if (w === 2 && h === 2) pref = 34;
@@ -420,8 +471,8 @@ function scoreAutofillCandidate(
 }
 
 /**
- * Automatically fills all empty cells (or replaces the whole drawer) with
- * bed-compatible Gridfinity bins, achieving 100% grid coverage with zero overlaps.
+ * Automatically fills all empty cells (or replaces the active layer) with
+ * bed-compatible Gridfinity bins, achieving 100% eligible coverage with zero overlaps.
  */
 export function autofillDrawerGrid(
   existingBins: BinConfig[],
@@ -429,8 +480,21 @@ export function autofillDrawerGrid(
   rows: number,
   options: AutofillOptions,
 ): AutofillResult {
+  const targetLayer = options.targetLayer ?? 0;
+  const supportZMap = options.supportZMap;
   const grid: boolean[][] = Array.from({ length: rows }, () => new Array<boolean>(cols).fill(false));
   const resultBins: BinConfig[] = [];
+  let filledEligible = 0;
+
+  if (supportZMap) {
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        if (!supportZMap.has(cellKey(x, y))) {
+          grid[y][x] = true;
+        }
+      }
+    }
+  }
 
   if (!options.replaceExisting) {
     for (const b of existingBins) {
@@ -447,6 +511,7 @@ export function autofillDrawerGrid(
         canPlaceCellsInGrid(grid, cols, rows, copy.drawerX, copy.drawerY, binCells)
       ) {
         markCellsInGrid(grid, copy.drawerX, copy.drawerY, binCells, true);
+        filledEligible += binCells.length;
       }
     }
   }
@@ -461,7 +526,6 @@ export function autofillDrawerGrid(
   const strategyMaxArea =
     options.strategy === 'large' ? 16 : options.strategy === 'compact' ? 4 : 9;
 
-  // Group colors cleanly by canonical bin footprint so identical sizes share a cohesive palette
   const sizeColorMap = new Map<string, string>();
   let nextColorIdx = resultBins.length;
   const pickColorForSize = (w: number, h: number): string => {
@@ -481,11 +545,24 @@ export function autofillDrawerGrid(
     for (let x = 0; x < cols; x++) {
       if (grid[y][x]) continue;
 
-      // Measure maximal empty run along X at row y, and along Y at col x
+      const anchorZ = supportZMap?.get(cellKey(x, y));
+
       let availW = 0;
-      while (x + availW < cols && !grid[y][x + availW]) availW++;
+      while (
+        x + availW < cols &&
+        !grid[y][x + availW] &&
+        (!supportZMap || Math.abs((supportZMap.get(cellKey(x + availW, y)) ?? -999) - (anchorZ ?? 0)) <= 0.05)
+      ) {
+        availW++;
+      }
       let availH = 0;
-      while (y + availH < rows && !grid[y + availH][x]) availH++;
+      while (
+        y + availH < rows &&
+        !grid[y + availH][x] &&
+        (!supportZMap || Math.abs((supportZMap.get(cellKey(x, y + availH)) ?? -999) - (anchorZ ?? 0)) <= 0.05)
+      ) {
+        availH++;
+      }
 
       const maxW = Math.min(availW, strategyMaxSide);
       const maxH = Math.min(availH, strategyMaxSide);
@@ -498,6 +575,7 @@ export function autofillDrawerGrid(
         for (let w = 1; w <= maxW; w++) {
           if (w * h > strategyMaxArea) continue;
           if (!canPlaceInGrid(grid, cols, rows, x, y, w, h)) continue;
+          if (supportZMap && !rectHasUniformSupportZ(supportZMap, x, y, w, h)) continue;
           const score = scoreAutofillCandidate(w, h, availW, availH, options.strategy);
           if (score > bestScore) {
             bestScore = score;
@@ -508,6 +586,7 @@ export function autofillDrawerGrid(
       }
 
       markGrid(grid, x, y, bestW, bestH, true);
+      filledEligible += bestW * bestH;
       resultBins.push(
         createDefaultBin({
           name: `${bestW}×${bestH} Bin`,
@@ -520,6 +599,7 @@ export function autofillDrawerGrid(
           color: pickColorForSize(bestW, bestH),
           drawerX: x,
           drawerY: y,
+          drawerLayer: targetLayer,
         }),
       );
       addedCount++;
@@ -529,7 +609,7 @@ export function autofillDrawerGrid(
   return {
     bins: resultBins,
     addedCount,
-    filledCells: countFilledCells(grid),
-    totalCells: cols * rows,
+    filledCells: supportZMap ? filledEligible : countFilledCells(grid),
+    totalCells: supportZMap ? supportZMap.size : cols * rows,
   };
 }
