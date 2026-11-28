@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FILAMENT_COLORS } from '../src/core/constants';
+import { FILAMENT_COLORS, pickNextBinColor } from '../src/core/constants';
 import { sanitizeProjectState } from '../src/core/stateSanitizer';
 
 describe('Project State Sanitizer', () => {
@@ -141,5 +141,32 @@ describe('Project State Sanitizer', () => {
     expect(clean.bins[0].notches).toEqual({ north: false, south: false, east: false, west: false });
     expect(clean.bins[1].notches).toEqual({ north: true, south: true, east: false, west: false });
     expect(clean.bins[2].notches).toEqual({ north: false, south: false, east: true, west: true });
+  });
+
+  it('always assigns default orange to Single-Bin and cycles palette colors for Multi-Bin', () => {
+    const clean = sanitizeProjectState({
+      mode: 'single',
+      singleBin: { gridX: 2, gridY: 2, color: '#54575c' },
+      bins: [
+        { id: 'b1', gridX: 2, gridY: 2, color: '#54575c' },
+        { id: 'b2', gridX: 2, gridY: 1, color: '#54575c' },
+        { id: 'b3', gridX: 1, gridY: 2, color: '#54575c' },
+      ],
+    });
+
+    // Single mode always uses default orange (FILAMENT_COLORS[0])
+    expect(clean.singleBin.color).toBe(FILAMENT_COLORS[0]);
+    // Multi mode cycles through FILAMENT_COLORS automatically
+    expect(clean.bins.map((b) => b.color)).toEqual([
+      FILAMENT_COLORS[0],
+      FILAMENT_COLORS[1],
+      FILAMENT_COLORS[2],
+    ]);
+
+    // pickNextBinColor starts at orange and cycles smoothly past the last bin's color
+    expect(pickNextBinColor([])).toBe(FILAMENT_COLORS[0]);
+    expect(pickNextBinColor([{ color: FILAMENT_COLORS[0] }])).toBe(FILAMENT_COLORS[1]);
+    expect(pickNextBinColor([{ color: FILAMENT_COLORS[0] }, { color: FILAMENT_COLORS[2] }])).toBe(FILAMENT_COLORS[3]);
+    expect(pickNextBinColor([{ color: FILAMENT_COLORS[FILAMENT_COLORS.length - 1] }])).toBe(FILAMENT_COLORS[0]);
   });
 });

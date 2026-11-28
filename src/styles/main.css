@@ -1945,33 +1945,6 @@ input:focus-visible,
   box-shadow: 0 1px 2px rgba(58, 46, 34, 0.1);
 }
 
-.swatch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 5px;
-  margin-top: 9px;
-}
-
-.swatch-dot {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  cursor: pointer;
-  padding: 0;
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
-}
-
-.swatch-dot:hover {
-  transform: scale(1.1);
-}
-
-.swatch-dot.active {
-  border-color: #1c1a17;
-  box-shadow: 0 0 0 2px #ffffff inset;
-}
-
 /* Step 2 Bin Selector & Uniform Label Panel */
 .bin-selector-list {
   margin-top: 8px;
@@ -2548,11 +2521,6 @@ input:focus-visible,
 
   .switch input:checked + .switch-track::after {
     transform: translateX(18px);
-  }
-
-  .swatch-dot {
-    width: 30px;
-    height: 30px;
   }
 
   .mini-icon-btn {

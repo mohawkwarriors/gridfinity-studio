@@ -160,271 +160,296 @@ export function planDrawerSpacers(
 }
 
 /**
- * Generates `4 * (cornerSegs + 1)` strictly distinct CCW 2D points around `(cx, cy)`
- * for a rectangle of size `(width × depth)` with independent per-corner radii.
- * Square corners (`r === 0`) step smoothly along the corner legs so zero duplicate vertices occur.
+ * Generates `4 * (cornerSegs + 1)` CCW 2D points around `(cx, cy)` for a symmetric
+ * rounded square of size `width × width` and corner radius `radius`.
+ * Corner order: 0 = SE (-pi/2..0), 1 = NE (0..pi/2), 2 = NW (pi/2..pi), 3 = SW (pi..3pi/2).
  */
-function buildPerCornerRectLoop(
+function buildRoundedSquareLoop(
   cx: number,
   cy: number,
   width: number,
-  depth: number,
-  radii: { se: number; ne: number; nw: number; sw: number },
+  radius: number,
   cornerSegs = 6,
 ): Array<[number, number]> {
-  const hw = width / 2;
-  const hd = depth / 2;
-  const legLen = Math.min(4.0, hw * 0.4, hd * 0.4);
-  const halfSegs = cornerSegs / 2;
+  const h = width / 2;
+  const r = Math.min(radius, h - 0.05);
   const pts: Array<[number, number]> = [];
-
-  const corners: Array<{
-    r: number;
-    cornerX: number;
-    cornerY: number;
-    inDirX: number;
-    inDirY: number;
-    outDirX: number;
-    outDirY: number;
-    arcCx: number;
-    arcCy: number;
-    startAng: number;
-  }> = [
-    {
-      r: radii.se,
-      cornerX: cx + hw,
-      cornerY: cy - hd,
-      inDirX: -1,
-      inDirY: 0,
-      outDirX: 0,
-      outDirY: 1,
-      arcCx: cx + hw - radii.se,
-      arcCy: cy - hd + radii.se,
-      startAng: -Math.PI / 2,
-    },
-    {
-      r: radii.ne,
-      cornerX: cx + hw,
-      cornerY: cy + hd,
-      inDirX: 0,
-      inDirY: -1,
-      outDirX: -1,
-      outDirY: 0,
-      arcCx: cx + hw - radii.ne,
-      arcCy: cy + hd - radii.ne,
-      startAng: 0,
-    },
-    {
-      r: radii.nw,
-      cornerX: cx - hw,
-      cornerY: cy + hd,
-      inDirX: 1,
-      inDirY: 0,
-      outDirX: 0,
-      outDirY: -1,
-      arcCx: cx - hw + radii.nw,
-      arcCy: cy + hd - radii.nw,
-      startAng: Math.PI / 2,
-    },
-    {
-      r: radii.sw,
-      cornerX: cx - hw,
-      cornerY: cy - hd,
-      inDirX: 0,
-      inDirY: 1,
-      outDirX: 1,
-      outDirY: 0,
-      arcCx: cx - hw + radii.sw,
-      arcCy: cy - hd + radii.sw,
-      startAng: Math.PI,
-    },
+  const corners: Array<[number, number, number]> = [
+    [cx + h - r, cy - h + r, -Math.PI / 2], // SE
+    [cx + h - r, cy + h - r, 0],            // NE
+    [cx - h + r, cy + h - r, Math.PI / 2],  // NW
+    [cx - h + r, cy - h + r, Math.PI],      // SW
   ];
-
-  for (const c of corners) {
-    if (c.r > 0.05) {
-      for (let k = 0; k <= cornerSegs; k++) {
-        const ang = c.startAng + (Math.PI / 2) * (k / cornerSegs);
-        pts.push([c.arcCx + c.r * Math.cos(ang), c.arcCy + c.r * Math.sin(ang)]);
-      }
-    } else {
-      for (let k = 0; k <= cornerSegs; k++) {
-        if (k <= halfSegs) {
-          const t = (halfSegs - k) / halfSegs; // 1 -> 0 approaching corner
-          pts.push([c.cornerX + c.inDirX * legLen * t, c.cornerY + c.inDirY * legLen * t]);
-        } else {
-          const t = (k - halfSegs) / halfSegs; // 0 -> 1 leaving corner
-          pts.push([c.cornerX + c.outDirX * legLen * t, c.cornerY + c.outDirY * legLen * t]);
-        }
-      }
+  for (const [acx, acy, startAng] of corners) {
+    for (let k = 0; k <= cornerSegs; k++) {
+      const ang = startAng + (Math.PI / 2) * (k / cornerSegs);
+      pts.push([acx + r * Math.cos(ang), acy + r * Math.sin(ang)]);
     }
   }
-
   return pts;
 }
 
 /**
- * Generates a 100% watertight, `validateMesh`-verified Gridfinity baseplate tile mesh
- * centered at local `(0, 0)` with Z resting at `z = 0`.
- * - Each cell is emitted as its own watertight closed annular socket component.
- * - In `'solid'` style, adds a separate watertight `2.0 mm` floor slab component beneath sockets.
+ * Generates a single unified, 100% watertight, `validateMesh`-verified standard Gridfinity
+ * **skeleton** baseplate tile mesh centered at local `(0, 0)` resting at `z = 0`.
+ *
+ * Official Gridfinity tolerances & offsets:
+ * - Pitch: `42.00 mm × 42.00 mm` per cell
+ * - Total height: `4.65 mm` (`0.70 mm` lower 45° chamfer + `1.80 mm` vertical + `2.15 mm` upper 45° chamfer)
+ * - Outer perimeter corners: `R = 4.00 mm` (square `0 mm` along tile-split seams for flush butt-joining)
+ * - Socket top (`z = 4.65 mm`): `42.00 mm`, `R = 4.00 mm` (`0.25 mm/side` clearance to `41.50 mm` bin; `0.10 mm` Z clearance to `4.75 mm` bin bridge)
+ * - Socket vertical (`z = 0.70..2.50 mm`): `37.70 mm`, `R = 1.85 mm` (`0.25 mm/side` & `0.25 mm` radius clearance to `37.20 mm` / `R = 1.60 mm` bin foot)
+ * - Socket bottom (`z = 0.00 mm`): `36.30 mm`, `R = 1.15 mm` (`0.35 mm/side` & `0.35 mm` radius clearance to `35.60 mm` / `R = 0.80 mm` bin foot bottom)
  */
-export function generateBaseplateTileMesh(tile: BaseplateTileSpec, style: BaseplateStyle): TriangleMesh {
+export function generateBaseplateTileMesh(
+  tile: BaseplateTileSpec,
+  _style: BaseplateStyle = 'skeleton',
+): TriangleMesh {
   const coords: number[] = [];
   const tris: number[] = [];
-  const components: Array<{ name: string; indexStart: number; indexCount: number }> = [];
+  const vertMap = new Map<string, number>();
 
   const addVert = (x: number, y: number, z: number): number => {
+    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+    const existing = vertMap.get(key);
+    if (existing !== undefined) return existing;
     const idx = coords.length / 3;
     coords.push(x, y, z);
+    vertMap.set(key, idx);
     return idx;
+  };
+
+  const addTri = (a: number, b: number, c: number): void => {
+    tris.push(a, b, c);
   };
 
   const addQuad = (a: number, b: number, c: number, d: number): void => {
     tris.push(a, b, c, a, c, d);
   };
 
-  const baseZ = style === 'solid' ? GF.BASEPLATE_SOLID_FLOOR : 0;
-  const z0 = baseZ;
-  const z1 = baseZ + GF.BASEPLATE_LOWER_CHAMFER;
-  const z2 = z1 + GF.BASEPLATE_VERT_H;
-  const z3 = z2 + GF.BASEPLATE_UPPER_CHAMFER;
+  const z0 = 0;
+  const z1 = GF.BASEPLATE_LOWER_CHAMFER;        // 0.70 mm
+  const z2 = z1 + GF.BASEPLATE_VERT_H;          // 2.50 mm
+  const z3 = z2 + GF.BASEPLATE_UPPER_CHAMFER;   // 4.65 mm
 
+  const rOut = GF.BASEPLATE_OUTER_RADIUS;       // 4.00 mm
   const cornerSegs = 6;
+  const ptsPerCorner = cornerSegs + 1;          // 7
 
-  // 1. Optional solid bottom floor plate (z = 0 to baseZ + 0.02 for clean union)
-  if (style === 'solid') {
-    const indexStart = tris.length;
-    const outerLoop = buildPerCornerRectLoop(
-      0,
-      0,
-      tile.widthMm,
-      tile.depthMm,
-      {
-        se: tile.outerSouth && tile.outerEast ? GF.BASEPLATE_OUTER_RADIUS : 0,
-        ne: tile.outerNorth && tile.outerEast ? GF.BASEPLATE_OUTER_RADIUS : 0,
-        nw: tile.outerNorth && tile.outerWest ? GF.BASEPLATE_OUTER_RADIUS : 0,
-        sw: tile.outerSouth && tile.outerWest ? GF.BASEPLATE_OUTER_RADIUS : 0,
-      },
-      cornerSegs,
-    );
-
-    const n = outerLoop.length;
-    const botRing: number[] = [];
-    const topRing: number[] = [];
-    const topZ = baseZ;
-    for (const [x, y] of outerLoop) {
-      botRing.push(addVert(x, y, 0));
-      topRing.push(addVert(x, y, topZ));
-    }
-    const botCenter = addVert(0, 0, 0);
-    const topCenter = addVert(0, 0, topZ);
-
-    for (let i = 0; i < n; i++) {
-      const next = (i + 1) % n;
-      // Side wall (outward CCW)
-      addQuad(botRing[i], botRing[next], topRing[next], topRing[i]);
-      // Bottom cap (normal -Z)
-      tris.push(botCenter, botRing[next], botRing[i]);
-      // Top cap (normal +Z)
-      tris.push(topCenter, topRing[i], topRing[next]);
-    }
-
-    components.push({
-      name: 'baseplate_floor',
-      indexStart,
-      indexCount: tris.length - indexStart,
-    });
-  }
-
-  // 2. Per-cell watertight Gridfinity socket frames
   for (let ry = 0; ry < tile.rows; ry++) {
     for (let cx = 0; cx < tile.cols; cx++) {
       const cellCenterX = (-tile.cols / 2 + cx + 0.5) * GF.PITCH;
       const cellCenterY = (-tile.rows / 2 + ry + 0.5) * GF.PITCH;
+      const halfP = GF.PITCH / 2;
+      const xLo = cellCenterX - halfP;
+      const xHi = cellCenterX + halfP;
+      const yLo = cellCenterY - halfP;
+      const yHi = cellCenterY + halfP;
 
-      const isOuterS = tile.outerSouth && ry === 0;
-      const isOuterN = tile.outerNorth && ry === tile.rows - 1;
-      const isOuterW = tile.outerWest && cx === 0;
-      const isOuterE = tile.outerEast && cx === tile.cols - 1;
+      const onTileS = ry === 0;
+      const onTileN = ry === tile.rows - 1;
+      const onTileW = cx === 0;
+      const onTileE = cx === tile.cols - 1;
 
-      const outerPts = buildPerCornerRectLoop(
+      const isOuterS = tile.outerSouth && onTileS;
+      const isOuterN = tile.outerNorth && onTileN;
+      const isOuterW = tile.outerWest && onTileW;
+      const isOuterE = tile.outerEast && onTileE;
+
+      // Exact official Gridfinity socket loops (42.00 -> 37.70 -> 37.70 -> 36.30 mm)
+      const inTopPts = buildRoundedSquareLoop(
         cellCenterX,
         cellCenterY,
-        GF.PITCH,
-        GF.PITCH,
-        {
-          se: isOuterS && isOuterE ? GF.BASEPLATE_OUTER_RADIUS : 0,
-          ne: isOuterN && isOuterE ? GF.BASEPLATE_OUTER_RADIUS : 0,
-          nw: isOuterN && isOuterW ? GF.BASEPLATE_OUTER_RADIUS : 0,
-          sw: isOuterS && isOuterW ? GF.BASEPLATE_OUTER_RADIUS : 0,
-        },
+        GF.BASEPLATE_INNER_TOP_W,
+        GF.BASEPLATE_INNER_TOP_R,
+        cornerSegs,
+      );
+      const inMidPts = buildRoundedSquareLoop(
+        cellCenterX,
+        cellCenterY,
+        GF.BASEPLATE_INNER_MID_W,
+        GF.BASEPLATE_INNER_MID_R,
+        cornerSegs,
+      );
+      const inBotPts = buildRoundedSquareLoop(
+        cellCenterX,
+        cellCenterY,
+        GF.BASEPLATE_INNER_BOT_W,
+        GF.BASEPLATE_INNER_BOT_R,
         cornerSegs,
       );
 
-      const inTopW = GF.PITCH - 2 * GF.BASEPLATE_TOP_FLAT; // 41.5
-      const inMidW = inTopW - 2 * GF.BASEPLATE_UPPER_CHAMFER; // 37.2
-      const inBotW = inMidW - 2 * GF.BASEPLATE_LOWER_CHAMFER; // 35.8
+      const ringTop = inTopPts.map(([x, y]) => addVert(x, y, z3));
+      const ringMidUp = inMidPts.map(([x, y]) => addVert(x, y, z2));
+      const ringMidLo = inMidPts.map(([x, y]) => addVert(x, y, z1));
+      const ringBot = inBotPts.map(([x, y]) => addVert(x, y, z0));
 
-      const inTopPts = buildPerCornerRectLoop(
-        cellCenterX,
-        cellCenterY,
-        inTopW,
-        inTopW,
-        { se: 3.75, ne: 3.75, nw: 3.75, sw: 3.75 },
-        cornerSegs,
-      );
-      const inMidPts = buildPerCornerRectLoop(
-        cellCenterX,
-        cellCenterY,
-        inMidW,
-        inMidW,
-        { se: 1.6, ne: 1.6, nw: 1.6, sw: 1.6 },
-        cornerSegs,
-      );
-      const inBotPts = buildPerCornerRectLoop(
-        cellCenterX,
-        cellCenterY,
-        inBotW,
-        inBotW,
-        { se: 0.9, ne: 0.9, nw: 0.9, sw: 0.9 },
-        cornerSegs,
-      );
-
-      // 6 rings forming a closed toroidal cross-section (CCW outward normals):
-      // r0: outer bottom (z0) -> r1: outer top (z3) -> r2: inner top (z3)
-      // -> r3: inner mid-upper (z2) -> r4: inner mid-lower (z1) -> r5: inner bottom (z0) -> back to r0
-      const indexStart = tris.length;
-      const n = outerPts.length;
-      const rings: number[][] = [
-        outerPts.map(([x, y]) => addVert(x, y, z0)),
-        outerPts.map(([x, y]) => addVert(x, y, z3)),
-        inTopPts.map(([x, y]) => addVert(x, y, z3)),
-        inMidPts.map(([x, y]) => addVert(x, y, z2)),
-        inMidPts.map(([x, y]) => addVert(x, y, z1)),
-        inBotPts.map(([x, y]) => addVert(x, y, z0)),
+      // 1. Inner socket walls (upper 45° chamfer, vertical wall, lower 45° chamfer)
+      const n = ringTop.length;
+      const innerBands: Array<[number[], number[]]> = [
+        [ringTop, ringMidUp],
+        [ringMidUp, ringMidLo],
+        [ringMidLo, ringBot],
       ];
-
-      for (let r = 0; r < rings.length; r++) {
-        const cur = rings[r];
-        const nxt = rings[(r + 1) % rings.length];
+      for (const [upper, lower] of innerBands) {
         for (let i = 0; i < n; i++) {
           const j = (i + 1) % n;
-          addQuad(cur[i], cur[j], nxt[j], nxt[i]);
+          addQuad(upper[i], upper[j], lower[j], lower[i]);
         }
       }
 
-      components.push({
-        name: `baseplate_cell_${cx}_${ry}`,
-        indexStart,
-        indexCount: tris.length - indexStart,
-      });
+      // Corner metadata in CCW order: 0=SE, 1=NE, 2=NW, 3=SW
+      const corners: Array<{
+        cornerX: number;
+        cornerY: number;
+        legStartX: number;
+        legStartY: number;
+        legEndX: number;
+        legEndY: number;
+        isRoundedOuter: boolean;
+        inLegOnTileEdge: boolean;
+        outLegOnTileEdge: boolean;
+      }> = [
+        {
+          // SE
+          cornerX: xHi,
+          cornerY: yLo,
+          legStartX: xHi - rOut,
+          legStartY: yLo,
+          legEndX: xHi,
+          legEndY: yLo + rOut,
+          isRoundedOuter: isOuterS && isOuterE,
+          inLegOnTileEdge: onTileS,
+          outLegOnTileEdge: onTileE,
+        },
+        {
+          // NE
+          cornerX: xHi,
+          cornerY: yHi,
+          legStartX: xHi,
+          legStartY: yHi - rOut,
+          legEndX: xHi - rOut,
+          legEndY: yHi,
+          isRoundedOuter: isOuterN && isOuterE,
+          inLegOnTileEdge: onTileE,
+          outLegOnTileEdge: onTileN,
+        },
+        {
+          // NW
+          cornerX: xLo,
+          cornerY: yHi,
+          legStartX: xLo + rOut,
+          legStartY: yHi,
+          legEndX: xLo,
+          legEndY: yHi - rOut,
+          isRoundedOuter: isOuterN && isOuterW,
+          inLegOnTileEdge: onTileN,
+          outLegOnTileEdge: onTileW,
+        },
+        {
+          // SW
+          cornerX: xLo,
+          cornerY: yLo,
+          legStartX: xLo,
+          legStartY: yLo + rOut,
+          legEndX: xLo + rOut,
+          legEndY: yLo,
+          isRoundedOuter: isOuterS && isOuterW,
+          inLegOnTileEdge: onTileW,
+          outLegOnTileEdge: onTileS,
+        },
+      ];
+
+      // 2. Corners: top spandrel (+Z), bottom corner frame (-Z), and outer perimeter walls
+      for (let c = 0; c < 4; c++) {
+        const info = corners[c];
+        const baseIdx = c * ptsPerCorner;
+
+        if (info.isRoundedOuter) {
+          // Outer rounded corner (R = 4.00 mm): top outer arc === socket top arc (shared vertices!)
+          const botArc: number[] = [];
+          for (let k = 0; k < ptsPerCorner; k++) {
+            const [ax, ay] = inTopPts[baseIdx + k];
+            botArc.push(addVert(ax, ay, z0));
+          }
+          for (let k = 0; k < cornerSegs; k++) {
+            const t0 = ringTop[baseIdx + k];
+            const t1 = ringTop[baseIdx + k + 1];
+            const b0 = botArc[k];
+            const b1 = botArc[k + 1];
+            const i0 = ringBot[baseIdx + k];
+            const i1 = ringBot[baseIdx + k + 1];
+            // Outer vertical curved wall (outward)
+            addQuad(b0, b1, t1, t0);
+            // Bottom flat annulus around corner (-Z)
+            addQuad(b0, i0, i1, b1);
+          }
+        } else {
+          // Square cell corner (interior grid junction or flush tile-split seam)
+          const vCornerTop = addVert(info.cornerX, info.cornerY, z3);
+          const vCornerBot = addVert(info.cornerX, info.cornerY, z0);
+          const vStartBot = addVert(info.legStartX, info.legStartY, z0);
+          const vEndBot = addVert(info.legEndX, info.legEndY, z0);
+          const vStartTop = ringTop[baseIdx];
+          const vEndTop = ringTop[baseIdx + cornerSegs];
+
+          // Top flat spandrel triangle fan (+Z)
+          for (let k = 0; k < cornerSegs; k++) {
+            addTri(vCornerTop, ringTop[baseIdx + k + 1], ringTop[baseIdx + k]);
+          }
+
+          // Bottom flat corner fill (-Z)
+          addTri(vStartBot, ringBot[baseIdx], vCornerBot);
+          for (let k = 0; k < cornerSegs; k++) {
+            addTri(vCornerBot, ringBot[baseIdx + k], ringBot[baseIdx + k + 1]);
+          }
+          addTri(vCornerBot, ringBot[baseIdx + cornerSegs], vEndBot);
+
+          // Outer vertical corner legs (only when on the tile's outer perimeter)
+          if (info.inLegOnTileEdge) {
+            addQuad(vStartBot, vCornerBot, vCornerTop, vStartTop);
+          }
+          if (info.outLegOnTileEdge) {
+            addQuad(vCornerBot, vEndBot, vEndTop, vCornerTop);
+          }
+        }
+      }
+
+      // 3. Straight sides (34.00 mm between corners): bottom flat strip (-Z) + outer vertical wall
+      const straightOnTileEdge = [onTileE, onTileN, onTileW, onTileS]; // SE->NE (E), NE->NW (N), NW->SW (W), SW->SE (S)
+      for (let s = 0; s < 4; s++) {
+        const sn = (s + 1) % 4;
+        const cCur = corners[s];
+        const cNxt = corners[sn];
+
+        const aBot = addVert(cCur.legEndX, cCur.legEndY, z0);
+        const bBot = addVert(cNxt.legStartX, cNxt.legStartY, z0);
+        const cInner = ringBot[s * ptsPerCorner + cornerSegs];
+        const dInner = ringBot[sn * ptsPerCorner];
+
+        // Bottom flat frame strip (-Z)
+        addQuad(aBot, cInner, dInner, bBot);
+
+        // Outer perimeter straight vertical wall (only on tile's outer boundary)
+        if (straightOnTileEdge[s]) {
+          const aTop = ringTop[s * ptsPerCorner + cornerSegs];
+          const bTop = ringTop[sn * ptsPerCorner];
+          addQuad(aBot, bBot, bTop, aTop);
+        }
+      }
     }
   }
 
   return {
     positions: new Float32Array(coords),
     indices: new Uint32Array(tris),
-    components,
+    components: [
+      {
+        name: 'baseplate_skeleton',
+        indexStart: 0,
+        indexCount: tris.length,
+      },
+    ],
   };
 }
 

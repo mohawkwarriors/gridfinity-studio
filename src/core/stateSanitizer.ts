@@ -65,7 +65,7 @@ function sanitizeBaseplate(raw: unknown): BaseplateConfig {
   const obj = raw as Partial<BaseplateConfig>;
   return {
     enabled: Boolean(obj.enabled),
-    style: obj.style === 'solid' ? 'solid' : 'skeleton',
+    style: 'skeleton',
     includeSpacers: typeof obj.includeSpacers === 'boolean' ? obj.includeSpacers : DEFAULT_BASEPLATE_CONFIG.includeSpacers,
     spacerAlignment: obj.spacerAlignment === 'corner' ? 'corner' : 'centered',
     includeInPlates: typeof obj.includeInPlates === 'boolean' ? obj.includeInPlates : DEFAULT_BASEPLATE_CONFIG.includeInPlates,
@@ -320,22 +320,26 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
   const usedIds = new Set<string>();
   const bins =
     Array.isArray(obj.bins) && obj.bins.length > 0
-      ? obj.bins.map((b, idx) =>
-          sanitizeBin(
+      ? obj.bins.map((b, idx) => {
+          const cycledColor = FILAMENT_COLORS[idx % FILAMENT_COLORS.length];
+          const cleanBin = sanitizeBin(
             b,
             createDefaultBin({
               id: `bin-${idx + 1}`,
-              color: FILAMENT_COLORS[idx % FILAMENT_COLORS.length],
+              color: cycledColor,
             }),
             usedIds,
-          ),
-        )
+          );
+          return { ...cleanBin, color: cycledColor };
+        })
       : fallback.bins;
 
   const selectedBinId =
     typeof obj.selectedBinId === 'string' && bins.some((b) => b.id === obj.selectedBinId)
       ? obj.selectedBinId
       : bins[0].id;
+
+  const cleanSingleBin = sanitizeBin(obj.singleBin, fallback.singleBin);
 
   return {
     mode,
@@ -357,7 +361,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     baseplate: sanitizeBaseplate(obj.baseplate),
     labelStyle: sanitizeLabelStyle(obj.labelStyle),
     selectedBinId,
-    singleBin: sanitizeBin(obj.singleBin, fallback.singleBin),
+    singleBin: { ...cleanSingleBin, color: FILAMENT_COLORS[0] },
     bins,
     showWireframe: Boolean(obj.showWireframe),
     showStackedPreview: Boolean(obj.showStackedPreview),

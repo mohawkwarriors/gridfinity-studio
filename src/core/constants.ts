@@ -36,16 +36,24 @@ export const GF = {
   FOOT_RADIUS_TOP: 3.75,
 
   /**
-   * Standard Gridfinity baseplate socket profile.
-   * Matches the foot taper with 0.1 mm vertical clearance so bins seat flush.
+   * Standard Gridfinity skeleton baseplate socket profile (official 42 mm spec).
+   * - Total height: 4.65 mm (0.70 lower 45° + 1.80 vertical + 2.15 upper 45°)
+   * - Top opening: 42.00 mm (R 4.00) -> 0.25 mm/side clearance to 41.50 mm bin body & 0.10 mm Z bridge clearance
+   * - Vertical wall: 37.70 mm (R 1.85) -> 0.25 mm/side clearance to 37.20 mm (R 1.60) bin foot
+   * - Bottom opening: 36.30 mm (R 1.15) -> 0.35 mm/side clearance to 35.60 mm (R 0.80) bin foot bottom
    */
   BASEPLATE_HEIGHT: 4.65,
-  BASEPLATE_SOLID_FLOOR: 2.0,
-  BASEPLATE_TOP_FLAT: 0.25,        // 42.0 - 2*0.25 = 41.5 mm top socket opening
-  BASEPLATE_LOWER_CHAMFER: 0.7,    // z = 0.0 -> 0.7 (opening 35.8 -> 37.2 mm)
-  BASEPLATE_VERT_H: 1.8,           // z = 0.7 -> 2.5 (opening 37.2 mm)
-  BASEPLATE_UPPER_CHAMFER: 2.15,   // z = 2.5 -> 4.65 (opening 37.2 -> 41.5 mm)
+  BASEPLATE_TOP_FLAT: 0.0,         // Official 42.00 mm top socket opening (no inward rim pinch)
+  BASEPLATE_LOWER_CHAMFER: 0.7,    // z = 0.00 -> 0.70 (opening 36.30 -> 37.70 mm, R 1.15 -> 1.85 mm)
+  BASEPLATE_VERT_H: 1.8,           // z = 0.70 -> 2.50 (opening 37.70 mm, R 1.85 mm)
+  BASEPLATE_UPPER_CHAMFER: 2.15,   // z = 2.50 -> 4.65 (opening 37.70 -> 42.00 mm, R 1.85 -> 4.00 mm)
   BASEPLATE_OUTER_RADIUS: 4.0,
+  BASEPLATE_INNER_TOP_W: 42.0,
+  BASEPLATE_INNER_MID_W: 37.7,
+  BASEPLATE_INNER_BOT_W: 36.3,
+  BASEPLATE_INNER_TOP_R: 4.0,
+  BASEPLATE_INNER_MID_R: 1.85,
+  BASEPLATE_INNER_BOT_R: 1.15,
   SPACER_MIN_MM: 1.5,
   SPACER_CLEARANCE_MM: 0.4,
   EXPLODE_GAP_MM: 28.0,
@@ -148,7 +156,7 @@ export const BED_PRESET_LIST: BedPreset[] = [
 ];
 
 export const FILAMENT_COLORS = [
-  '#d8744e', // Rams Terracotta Clay
+  '#d8744e', // Rams Terracotta Orange (Default Single-Bin color)
   '#4f6f86', // Slate Ceramic Blue
   '#6c8468', // Studio Olive Sage
   '#c99746', // Warm Ochre
@@ -158,15 +166,25 @@ export const FILAMENT_COLORS = [
   '#8c7e6d', // Warm Travertine
 ];
 
-export function getBaseplateFloorZ(baseplate: Pick<BaseplateConfig, 'enabled' | 'style'>): number {
-  if (!baseplate.enabled || baseplate.style === 'skeleton') return 0;
-  return GF.BASEPLATE_SOLID_FLOOR;
+/**
+ * Cycles through FILAMENT_COLORS for Multi-Bin mode, starting at index 0 (orange)
+ * and advancing smoothly past the most recently added bin's color.
+ */
+export function pickNextBinColor(existingBins: Array<Pick<BinConfig, 'color'>>): string {
+  if (existingBins.length === 0) return FILAMENT_COLORS[0];
+  const lastColor = (existingBins[existingBins.length - 1].color ?? '').toLowerCase();
+  const lastIdx = FILAMENT_COLORS.findIndex((c) => c.toLowerCase() === lastColor);
+  const nextIdx = lastIdx >= 0 ? (lastIdx + 1) % FILAMENT_COLORS.length : existingBins.length % FILAMENT_COLORS.length;
+  return FILAMENT_COLORS[nextIdx];
 }
 
-export function getBaseplateTotalHeight(style: BaseplateConfig['style']): number {
-  return style === 'solid'
-    ? GF.BASEPLATE_HEIGHT + GF.BASEPLATE_SOLID_FLOOR
-    : GF.BASEPLATE_HEIGHT;
+export function getBaseplateFloorZ(_baseplate?: Pick<BaseplateConfig, 'enabled' | 'style'>): number {
+  // Standard skeleton baseplates have open sockets so bins sit directly on the drawer floor (z = 0)
+  return 0;
+}
+
+export function getBaseplateTotalHeight(_style: BaseplateConfig['style'] = 'skeleton'): number {
+  return GF.BASEPLATE_HEIGHT;
 }
 
 export function computeBinHeights(

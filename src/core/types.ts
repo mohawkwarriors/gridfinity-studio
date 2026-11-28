@@ -31,7 +31,7 @@ export type DrawerDrawTool = 'paint' | 'rect';
 
 export type DrawerLayer = 0 | 1;
 
-export type BaseplateStyle = 'skeleton' | 'solid';
+export type BaseplateStyle = 'skeleton';
 
 export type SpacerAlignment = 'centered' | 'corner';
 

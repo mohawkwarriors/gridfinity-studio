@@ -15,13 +15,13 @@ import {
   BASEPLATE_PREVIEW_COLOR,
   BED_PRESETS,
   BED_PRESET_LIST,
-  FILAMENT_COLORS,
   GF,
   SPACER_PREVIEW_COLOR,
   computeBinHeights,
   computeOuterFootprint,
   createDefaultBin,
   getBaseplateFloorZ,
+  pickNextBinColor,
 } from './core/constants';
 import {
   MAX_DRAWER_CELLS,
@@ -1194,17 +1194,9 @@ class GridfinityStudioApp {
           bp.enabled
             ? `
           <div class="baseplate-controls">
-            <div class="adv-feature-group">
-              <span class="adv-row-sub">Baseplate Style</span>
-              <div class="pill-segmented quiet-sub-seg">
-                <button id="bp-style-skeleton" type="button" class="${bp.style === 'skeleton' ? 'active' : ''}">Skeleton</button>
-                <button id="bp-style-solid" type="button" class="${bp.style === 'solid' ? 'active' : ''}">Solid (+2mm)</button>
-              </div>
-            </div>
-
             <div class="hardware-stat-box" id="hardware-stat-box">
-              <span>${ICONS.grid} <strong>${tiles.length}</strong> ${tiles.length === 1 ? 'tile' : 'auto-split tiles'} for ${bed.label} (${bed.widthMm}mm)</span>
-              <span class="field-meta">${tiles.map((t) => `${t.cols}×${t.rows}`).join(' · ')}</span>
+              <span>${ICONS.grid} <strong>${tiles.length}</strong> ${tiles.length === 1 ? 'skeleton tile' : 'auto-split skeleton tiles'} · ${bed.label} (${bed.widthMm}mm)</span>
+              <span class="field-meta">${tiles.map((t) => `${t.cols}×${t.rows}`).join(' · ')} · ${GF.BASEPLATE_HEIGHT}mm std</span>
             </div>
 
             <div class="adv-row">
@@ -1234,7 +1226,7 @@ class GridfinityStudioApp {
             }
           </div>
         `
-            : `<p class="muted-helper">Auto-tiles Gridfinity baseplates to your printer bed and fills leftover drawer slack with snug edge spacers.</p>`
+            : `<p class="muted-helper">Auto-tiles standard 42 mm skeleton baseplates (${GF.BASEPLATE_HEIGHT} mm) to your printer bed and fills leftover drawer slack with snug edge spacers.</p>`
         }
       </div>
     `;
@@ -1269,22 +1261,6 @@ class GridfinityStudioApp {
     card.querySelector<HTMLInputElement>('#toggle-baseplate')?.addEventListener('change', (e) => {
       this.recordUndo('Toggle baseplate');
       this.state.baseplate.enabled = (e.target as HTMLInputElement).checked;
-      this.packCacheKey = '';
-      this.saveState();
-      this.renderUI(false);
-    });
-    card.querySelector('#bp-style-skeleton')?.addEventListener('click', () => {
-      if (this.state.baseplate.style === 'skeleton') return;
-      this.recordUndo('Skeleton baseplate');
-      this.state.baseplate.style = 'skeleton';
-      this.packCacheKey = '';
-      this.saveState();
-      this.renderUI(false);
-    });
-    card.querySelector('#bp-style-solid')?.addEventListener('click', () => {
-      if (this.state.baseplate.style === 'solid') return;
-      this.recordUndo('Solid baseplate');
-      this.state.baseplate.style = 'solid';
       this.packCacheKey = '';
       this.saveState();
       this.renderUI(false);
@@ -1454,21 +1430,6 @@ class GridfinityStudioApp {
             .join('')}
         </div>
         <div id="label-north-warn" class="inline-note" style="margin-top:6px;${labelSuppressed && bin.labelText.trim().length > 0 ? '' : 'display:none'}">${ICONS.alert}<span>${labelWallName} wall is notched — pick another label side or un-notch ${labelWallName} wall.</span></div>
-
-        <div class="swatch-row" role="group" aria-label="Filament preview color">
-          ${FILAMENT_COLORS.map(
-            (hex, idx) => `
-            <button
-              type="button"
-              class="swatch-dot ${bin.color.toLowerCase() === hex.toLowerCase() ? 'active' : ''}"
-              data-swatch-color="${hex}"
-              style="background:${hex}"
-              aria-label="Filament color ${idx + 1}"
-              aria-pressed="${bin.color.toLowerCase() === hex.toLowerCase()}"
-            ></button>
-          `,
-          ).join('')}
-        </div>
       </div>
 
       <div class="card-section">
@@ -1718,16 +1679,6 @@ class GridfinityStudioApp {
             b.labelShelf = true;
           }
         }, 'Change label side');
-      });
-    });
-
-    // Filament swatch picker
-    card.querySelectorAll<HTMLButtonElement>('[data-swatch-color]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const hex = btn.dataset.swatchColor!;
-        this.mutateActiveBin((b) => {
-          b.color = hex;
-        }, 'Change filament color');
       });
     });
 
@@ -2497,7 +2448,7 @@ class GridfinityStudioApp {
         onCreateShapeAt: (x, y, w, h, cells) => {
           this.recordUndo(`Draw ${describeBinShape({ gridX: w, gridY: h, cells })} tray`);
           const cur = this.getActiveBin();
-          const color = FILAMENT_COLORS[this.state.bins.length % FILAMENT_COLORS.length];
+          const color = pickNextBinColor(this.state.bins);
           const shapeLabel = describeBinShape({ gridX: w, gridY: h, cells });
 
           // Layer 2 bins safely default to Half height in Trycer mode so stacked pair = Full height
@@ -3545,7 +3496,7 @@ class GridfinityStudioApp {
       id: `bin-${Math.random().toString(36).slice(2, 8)}`,
       cells: bin.cells ? bin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
       notches: { ...bin.notches },
-      color: FILAMENT_COLORS[this.state.bins.length % FILAMENT_COLORS.length],
+      color: pickNextBinColor(this.state.bins),
       drawerX: slot ? slot.x : null,
       drawerY: slot ? slot.y : null,
       drawerLayer: layer,
