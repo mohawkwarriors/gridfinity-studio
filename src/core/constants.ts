@@ -1,0 +1,175 @@
+import type { BedPreset, BedPresetId, BinConfig, HeightSystem } from './types';
+
+/** Official Gridfinity dimensional constants (millimeters) */
+export const GF = {
+  /** Grid pitch in X and Y */
+  PITCH: 42.0,
+  /** Total XY clearance per bin (0.25 mm per side) */
+  CLEARANCE_XY: 0.5,
+  /** Outer corner fillet radius of main bin body */
+  OUTER_RADIUS: 3.75,
+  /** Standard Gridfinity vertical unit (1U = 7 mm) */
+  UNIT_Z: 7.0,
+
+  /**
+   * Standard Gridfinity foot profile (z from 0 to 4.75 mm)
+   * Foot sits inside each 42x42 grid cell.
+   */
+  FOOT_Z0: 0.0,
+  FOOT_Z1: 0.8,   // Bottom 45° chamfer (0.8 mm)
+  FOOT_Z2: 2.6,   // Vertical section (1.8 mm)
+  FOOT_Z3: 4.75,  // Upper 45° chamfer (2.15 mm) -> meets 41.5 mm outer cell width
+
+  FOOT_INSET_BOTTOM: 2.95, // 41.5 - 2*2.95 = 35.6 mm
+  FOOT_INSET_MID: 2.15,    // 41.5 - 2*2.15 = 37.2 mm
+  FOOT_INSET_TOP: 0.0,     // 41.5 mm
+
+  FOOT_RADIUS_BOTTOM: 0.8, // 3.75 - 2.95 = 0.8 mm
+  FOOT_RADIUS_MID: 1.6,    // 3.75 - 2.15 = 1.6 mm
+  FOOT_RADIUS_TOP: 3.75,
+
+  /**
+   * Stacking lip profile above body rim (z_body to z_body + 4.4 mm).
+   * Designed for 0.25 mm clearance and exact 4.3 mm stack overlap
+   * so 2x Trycer half-height (35.4 + 35.4 - 4.3 = 66.5 mm) equals 1x full-height.
+   */
+  LIP_HEIGHT: 4.4,
+  STACK_OVERLAP: 4.3,
+  LIP_TOP_FLAT: 0.4,
+  LIP_INNER_BEVEL_INSET: 1.9,
+  LIP_INNER_BEVEL_Z: 2.9, // 4.4 - 1.5
+  LIP_VERT_BOTTOM_Z: 0.7,
+  LIP_SHELF_INSET: 2.6,
+  LIP_SUPPORT_CHAMFER_Z: 1.0, // 45° underside from inset 2.6 back to wallT 1.6
+
+  /** Wall and floor thickness */
+  WALL_THICKNESS: 1.6,
+  FLOOR_Z: 7.0, // 2.25 mm solid floor above the 4.75 mm foot bridge
+
+  /** Trycer Full & Half Height system (MakerWorld #1259420) */
+  TRYCER_FULL_TOTAL: 66.5, // body 62.1 + 4.4 lip = 66.5 mm
+  TRYCER_HALF_TOTAL: 35.4, // body 31.0 + 4.4 lip = 35.4 mm
+
+  /** Standard Gridfinity U presets */
+  STANDARD_FULL_U: 6, // 42.0 mm body (+ 4.4 mm lip = 46.4 mm)
+  STANDARD_HALF_U: 3, // 21.0 mm body (+ 4.4 mm lip = 25.4 mm)
+
+  /** Interior options */
+  DIVIDER_THICKNESS: 1.2,
+  DIVIDER_TOP_CLEARANCE: 1.4, // Below z_body so stacked feet never collide
+  LABEL_SHELF_DEPTH: 11.5,
+  LABEL_SHELF_THICKNESS: 1.6,
+  SCOOP_RADIUS: 11.0,
+
+  /** Print bed packing spacing between bins (mm) */
+  PACK_MARGIN: 6.0,
+  PACK_GAP: 5.0,
+} as const;
+
+export const BED_PRESETS: Record<BedPresetId, BedPreset> = {
+  small: {
+    id: 'small',
+    label: 'Small',
+    widthMm: 180,
+    depthMm: 180,
+    examplePrinters: 'A1 mini, Prusa MINI',
+  },
+  standard: {
+    id: 'standard',
+    label: 'Standard',
+    widthMm: 220,
+    depthMm: 220,
+    examplePrinters: 'Ender 3, MK4 / MK4S',
+  },
+  medium: {
+    id: 'medium',
+    label: 'Medium',
+    widthMm: 256,
+    depthMm: 256,
+    examplePrinters: 'Bambu P1S, X1C, A1',
+  },
+  large: {
+    id: 'large',
+    label: 'Large',
+    widthMm: 300,
+    depthMm: 300,
+    examplePrinters: 'Voron 2.4 300, K1 Max',
+  },
+};
+
+export const BED_PRESET_LIST: BedPreset[] = [
+  BED_PRESETS.small,
+  BED_PRESETS.standard,
+  BED_PRESETS.medium,
+  BED_PRESETS.large,
+];
+
+export const FILAMENT_COLORS = [
+  '#d8744e', // Rams Terracotta Clay
+  '#4f6f86', // Slate Ceramic Blue
+  '#6c8468', // Studio Olive Sage
+  '#c99746', // Warm Ochre
+  '#54575c', // Matte Graphite
+  '#9e5b47', // Kiln Rust
+  '#4e7a78', // Mineral Teal
+  '#8c7e6d', // Warm Travertine
+];
+
+export function computeBinHeights(
+  bin: Pick<BinConfig, 'heightPreset' | 'useCustomU' | 'customU' | 'stackable'>,
+  heightSystem: HeightSystem,
+): { bodyHeight: number; totalHeight: number } {
+  let bodyHeight: number;
+  if (heightSystem === 'trycer') {
+    const stackableTotal =
+      bin.heightPreset === 'full' ? GF.TRYCER_FULL_TOTAL : GF.TRYCER_HALF_TOTAL;
+    bodyHeight = stackableTotal - GF.LIP_HEIGHT;
+  } else {
+    const units = bin.useCustomU
+      ? Math.max(2, Math.min(12, Math.round(bin.customU)))
+      : bin.heightPreset === 'full'
+        ? GF.STANDARD_FULL_U
+        : GF.STANDARD_HALF_U;
+    bodyHeight = units * GF.UNIT_Z;
+  }
+  const totalHeight = bin.stackable ? bodyHeight + GF.LIP_HEIGHT : bodyHeight;
+  return {
+    bodyHeight: Math.round(bodyHeight * 100) / 100,
+    totalHeight: Math.round(totalHeight * 100) / 100,
+  };
+}
+
+export function computeOuterFootprint(gridX: number, gridY: number): { outerX: number; outerY: number } {
+  return {
+    outerX: gridX * GF.PITCH - GF.CLEARANCE_XY,
+    outerY: gridY * GF.PITCH - GF.CLEARANCE_XY,
+  };
+}
+
+export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig {
+  const id = overrides.id ?? `bin-${Math.random().toString(36).slice(2, 8)}`;
+  const gridX = overrides.gridX ?? 2;
+  const gridY = overrides.gridY ?? 2;
+  return {
+    id,
+    name: overrides.name ?? `${gridX}×${gridY} Bin`,
+    gridX,
+    gridY,
+    heightPreset: 'full',
+    customU: 6,
+    useCustomU: false,
+    stackable: true,
+    notches: { north: false, south: false, east: false, west: false },
+    dividersX: 1,
+    dividersY: 1,
+    floorScoop: false,
+    floorScoopFull: true,
+    labelShelf: false,
+    labelShelfFull: true,
+    quantity: 1,
+    color: FILAMENT_COLORS[0],
+    drawerX: null,
+    drawerY: null,
+    ...overrides,
+  };
+}
