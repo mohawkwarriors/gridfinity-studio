@@ -220,6 +220,7 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
     floorScoopFull: true,
     labelShelf: false,
     labelShelfFull: true,
+    labelSide: 'auto',
     labelText: '',
     quantity: 1,
     color: FILAMENT_COLORS[0],

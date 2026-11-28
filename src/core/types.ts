@@ -43,6 +43,10 @@ export interface BaseplateConfig {
   includeInPlates: boolean;
 }
 
+export type LabelWall = 'north' | 'south' | 'east' | 'west';
+
+export type LabelSide = 'auto' | LabelWall;
+
 export type LabelMode = 'embossed' | 'flat';
 
 export type LabelAlign = 'center' | 'left';
@@ -109,8 +113,9 @@ export interface BinConfig {
   dividersY: number;       // 1..6 compartments along Y (1 = no dividers)
   floorScoop: boolean;     // Curved front (-Y) floor finger scoop
   floorScoopFull: boolean; // True = wall-to-wall touching both ends; false = organically tapered inset
-  labelShelf: boolean;     // Back (+Y) overhanging label tab (auto-skips if north wall notched)
+  labelShelf: boolean;     // Overhanging label tab (auto-skips if target wall is notched)
   labelShelfFull: boolean; // True = wall-to-wall touching both ends; false = centered organic tab
+  labelSide: LabelSide;    // 'auto' (short side) or explicit 'north' | 'south' | 'east' | 'west'
   labelText: string;       // Optional uniform bin label text (3D embossed + 1:1 printable SVG sheet)
   quantity: number;        // Multi-bin mode quantity for plate/individual export
   color: string;           // Preview filament swatch color

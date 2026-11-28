@@ -20,6 +20,7 @@ import type {
   DrawerUnit,
   HeightPreset,
   HeightSystem,
+  LabelSide,
   LabelStyleConfig,
   NotchSides,
   PreviewMode,
@@ -171,6 +172,14 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
     floorScoopFull: typeof obj.floorScoopFull === 'boolean' ? obj.floorScoopFull : fallback.floorScoopFull,
     labelShelf: typeof obj.labelShelf === 'boolean' ? obj.labelShelf : fallback.labelShelf,
     labelShelfFull: typeof obj.labelShelfFull === 'boolean' ? obj.labelShelfFull : fallback.labelShelfFull,
+    labelSide:
+      obj.labelSide === 'auto' ||
+      obj.labelSide === 'north' ||
+      obj.labelSide === 'south' ||
+      obj.labelSide === 'east' ||
+      obj.labelSide === 'west'
+        ? (obj.labelSide as LabelSide)
+        : (fallback.labelSide ?? 'auto'),
     labelText: sanitizeLabelText(obj.labelText ?? fallback.labelText),
     quantity: clampInt(obj.quantity, 1, 20, fallback.quantity),
     color: sanitizeColor(obj.color, fallback.color),

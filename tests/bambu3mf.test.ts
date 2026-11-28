@@ -58,10 +58,13 @@ describe('Bambu Studio 3MF Exporter', () => {
     expect(computeBambuPlateOrigin(2, 3, 256, 256)).toEqual({ x: 0, y: -256 * 1.2 });
   });
 
-  it('picks contrasting AMS label colors automatically when body and preferred color clash', () => {
-    expect(pickContrastingLabelColor('#4F6F86', '#FFFFFF')).toBe('#FFFFFF');
-    expect(pickContrastingLabelColor('#F8F8F8', '#FFFFFF')).toBe('#1E2024');
-    expect(pickContrastingLabelColor('#1A1C1E', '#1E2024')).toBe('#FFFFFF');
+  it('always picks contrasting Black or White label color based on bin luminance', () => {
+    expect(pickContrastingLabelColor('#4F6F86')).toBe('#FFFFFF'); // Slate Blue -> White
+    expect(pickContrastingLabelColor('#54575C')).toBe('#FFFFFF'); // Matte Graphite -> White
+    expect(pickContrastingLabelColor('#1A1C1E')).toBe('#FFFFFF'); // Near Black -> White
+    expect(pickContrastingLabelColor('#D8744E')).toBe('#1E2024'); // Terracotta -> Black
+    expect(pickContrastingLabelColor('#C99746')).toBe('#1E2024'); // Warm Ochre -> Black
+    expect(pickContrastingLabelColor('#F8F8F8')).toBe('#1E2024'); // Near White -> Black
   });
 
   it('splits embossed 3D labels into a contrasting AMS filament part with exact triangle conservation', () => {
@@ -82,7 +85,6 @@ describe('Bambu Studio 3MF Exporter', () => {
       bin.color,
       bin.labelText,
       true,
-      '#FFFFFF',
     );
     expect(volumes).toHaveLength(2);
     expect(volumes[0].color).toBe('#4F6F86');
@@ -139,16 +141,17 @@ describe('Bambu Studio 3MF Exporter', () => {
     expect(projectSettings.filament_type).toEqual(['PLA', 'PLA']);
     expect(projectSettings.enable_support).toBe('0');
 
-    // Disabling AMS multi-color collapses back to 1 filament & 1 part
-    const singleColor = buildSingleBin3mf(bin, mesh, BED_PRESETS.medium, {
+    // Flat sticker mode emits 1 single-color part (no 3D embossed glyphs)
+    const flatMesh = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'flat' }).mesh;
+    const flatExport = buildSingleBin3mf(bin, flatMesh, BED_PRESETS.medium, {
       ...DEFAULT_LABEL_STYLE,
-      amsMultiColor: false,
+      mode: 'flat',
     });
-    expect(singleColor.multiColorObjectCount).toBe(0);
-    expect(singleColor.filamentColors).toEqual(['#4F6F86']);
+    expect(flatExport.multiColorObjectCount).toBe(0);
+    expect(flatExport.filamentColors).toEqual(['#4F6F86']);
   });
 
-  it('exports multi-plate Bambu projects with deduplicated meshes, baseplates, and exact plate offsets', () => {
+  it('exports multi-plate Bambu projects with deduplicated meshes, auto Black+White AMS labels, and exact plate offsets', () => {
     const bed = BED_PRESETS.small; // 180x180 (A1 mini) -> forces multiple plates
     const bins = [
       createDefaultBin({
@@ -157,7 +160,7 @@ describe('Bambu Studio 3MF Exporter', () => {
         gridX: 2,
         gridY: 2,
         quantity: 3, // repeated 3x -> must deduplicate to 1 sub-model!
-        color: '#d8744e',
+        color: '#d8744e', // Terracotta -> auto Black (#1E2024) label
         labelShelf: true,
         labelText: 'BOLTS',
       }),
@@ -167,8 +170,10 @@ describe('Bambu Studio 3MF Exporter', () => {
         gridX: 3,
         gridY: 1,
         quantity: 2,
-        color: '#6c8468',
+        color: '#54575c', // Graphite -> auto White (#FFFFFF) label on short East wall!
         notches: { north: true, south: true, east: false, west: false },
+        labelShelf: true,
+        labelText: 'PENS',
       }),
     ];
 
@@ -196,11 +201,12 @@ describe('Bambu Studio 3MF Exporter', () => {
     );
     // Deduplicated: fewer unique object models than total instances
     expect(res.objectCount).toBeLessThan(res.instanceCount);
-    // Only bin-a has an embossed label (bin-b has north notch)
-    expect(res.multiColorObjectCount).toBe(1);
+    // Both bins have embossed labels: Terracotta gets Black, Graphite (3x1 w/ N/S notches) gets White on short East side!
+    expect(res.multiColorObjectCount).toBe(2);
     expect(res.filamentColors).toContain('#D8744E');
+    expect(res.filamentColors).toContain('#1E2024');
+    expect(res.filamentColors).toContain('#54575C');
     expect(res.filamentColors).toContain('#FFFFFF');
-    expect(res.filamentColors).toContain('#6C8468');
 
     const files = readZipEntries(res.bytes);
     const modelSettings = files.get('Metadata/model_settings.config')!;

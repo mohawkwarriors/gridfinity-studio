@@ -1,6 +1,6 @@
 import { GF, computeOuterFootprint } from './constants';
-import { describeBinShape } from './shapeUtils';
-import type { BinConfig, LabelStyleConfig, TriangleMesh } from './types';
+import { describeBinShape, getLabelShelfWall } from './shapeUtils';
+import type { BinConfig, LabelStyleConfig, LabelWall, TriangleMesh } from './types';
 
 type StrokeSeg = [number, number, number, number];
 
@@ -66,6 +66,28 @@ export interface LabelShelfDeckBounds {
   flatYMin: number;
   flatYMax: number;
   zTop: number;
+  /** Shelf wall orientation ('north' | 'south' | 'east' | 'west') */
+  wall?: LabelWall;
+}
+
+function srgbToLinear(channel255: number): number {
+  const s = channel255 / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * Always picks a high-contrast label color — strictly Black (#1E2024) or White (#FFFFFF) —
+ * based on the bin's WCAG 2.1 linear relative luminance so embossed labels always stand out.
+ */
+export function pickAutoLabelColor(binColorHex: string): '#FFFFFF' | '#1E2024' {
+  const clean = (binColorHex ?? '').trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(clean)) return '#FFFFFF';
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  const luminance = 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+  // 0.1791 is the exact WCAG crossover where white and black have identical contrast ratio
+  return luminance > 0.1791 ? '#1E2024' : '#FFFFFF';
 }
 
 /**
@@ -106,21 +128,36 @@ export function generateLabelTextMesh(
 
   const nominalW = widthUnits * capH;
   if (nominalW > usableW) {
-    capH = Math.max(2.2, (usableW / widthUnits) * 0.98);
+    capH = Math.max(1.5, (usableW / widthUnits) * 0.96);
   }
   const finalW = widthUnits * capH;
-  if (finalW > usableW + 0.2) return null;
+  if (finalW > usableW + 0.25) return null;
 
-  const strokeW = Math.max(0.72, Math.min(1.15, capH * 0.165));
+  const strokeW = Math.max(0.52, Math.min(1.15, capH * 0.165));
   const halfStroke = strokeW / 2;
   const capExtend = halfStroke * 0.85;
 
-  const startX =
+  const wall: LabelWall = deck.wall ?? 'north';
+  const startU =
     style.align === 'left'
-      ? deck.usableXLo
-      : deck.usableXLo + (usableW - finalW) / 2;
-  const centerY = (deck.flatYMin + deck.flatYMax) / 2;
-  const baseY = centerY - capH / 2;
+      ? 0
+      : (usableW - finalW) / 2;
+  const centerDepth = (deck.flatYMin + deck.flatYMax) / 2;
+  const baseDepth = centerDepth - capH / 2;
+
+  // Map local reading coords (lx left-to-right along shelf, ly bottom-to-top) to world XY (all det = +1, zero mirroring)
+  const mapLocalToWorld = (lx: number, ly: number): [number, number] => {
+    if (wall === 'east') {
+      // East (+X) shelf: text runs +Y -> -Y (left-to-right viewed from -X/SW), tops point toward +X wall
+      return [baseDepth + ly, deck.usableXHi - (startU + lx)];
+    }
+    if (wall === 'west') {
+      // West (-X) shelf: text runs -Y -> +Y (left-to-right viewed from +X), tops point toward -X wall
+      return [centerDepth + capH / 2 - ly, deck.usableXLo + startU + lx];
+    }
+    // North (+Y) & South (-Y) shelves: text runs -X -> +X, tops point toward +Y (readable standing in front of drawer)
+    return [deck.usableXLo + startU + lx, baseDepth + ly];
+  };
 
   const zBot = deck.zTop - 0.15;
   const zTop = deck.zTop + embossH;
@@ -139,13 +176,13 @@ export function generateLabelTextMesh(
     tris.push(a, b, c, a, c, d);
   };
 
-  let cursorX = startX;
+  let cursorU = 0;
   let strokeCounter = 0;
 
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     if (ch === ' ') {
-      cursorX += spaceRatio * capH;
+      cursorU += spaceRatio * capH;
       continue;
     }
 
@@ -153,10 +190,8 @@ export function generateLabelTextMesh(
     const strokes = GLYPH_STROKES[ch] ?? GLYPH_STROKES['-'];
 
     for (const [gx0, gy0, gx1, gy1] of strokes) {
-      const ax = cursorX + gx0 * glyphW;
-      const ay = baseY + gy0 * capH;
-      const bx = cursorX + gx1 * glyphW;
-      const by = baseY + gy1 * capH;
+      const [ax, ay] = mapLocalToWorld(cursorU + gx0 * glyphW, gy0 * capH);
+      const [bx, by] = mapLocalToWorld(cursorU + gx1 * glyphW, gy1 * capH);
 
       let dx = bx - ax;
       let dy = by - ay;
@@ -172,7 +207,6 @@ export function generateLabelTextMesh(
       const nx = -dy;
       const ny = dx;
 
-      // Clamp endpoints strictly inside deck X/Y bounds so nothing can ever overhang the shelf
       const p0x = ax - dx * capExtend;
       const p0y = ay - dy * capExtend;
       const p1x = bx + dx * capExtend;
@@ -211,9 +245,9 @@ export function generateLabelTextMesh(
       });
     }
 
-    cursorX += glyphW;
+    cursorU += glyphW;
     if (i < chars.length - 1 && chars[i + 1] !== ' ') {
-      cursorX += gapRatio * capH;
+      cursorU += gapRatio * capH;
     }
   }
 
@@ -236,11 +270,13 @@ function escapeXml(str: string): string {
 }
 
 /**
- * Computes the exact physical printable label strip width (mm) for a bin's label shelf.
+ * Computes the exact physical printable label strip width (mm) along the bin's chosen label wall.
  */
 export function computePrintableLabelWidthMm(bin: BinConfig): number {
-  const { outerX } = computeOuterFootprint(bin.gridX, bin.gridY);
-  const innerSpan = Math.max(18, outerX - 2 * GF.WALL_THICKNESS - 2.0);
+  const { outerX, outerY } = computeOuterFootprint(bin.gridX, bin.gridY);
+  const wall = getLabelShelfWall(bin);
+  const wallOuter = wall === 'east' || wall === 'west' ? outerY : outerX;
+  const innerSpan = Math.max(18, wallOuter - 2 * GF.WALL_THICKNESS - 2.0);
   if (bin.labelShelfFull) {
     return Math.round(innerSpan * 10) / 10;
   }

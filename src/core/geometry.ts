@@ -9,6 +9,7 @@ import {
   cellKey,
   fillInteriorHoles,
   getBinCells,
+  getLabelShelfWall,
   isCustomShapeBin,
   normalizeShapeCells,
 } from './shapeUtils';
@@ -218,6 +219,45 @@ class MeshBuilder {
       this.addTri(last[0], last[i], last[i + 1]);
       // -X start cap (CW from +X)
       this.addTri(first[0], first[i + 1], first[i]);
+    }
+  }
+
+  /**
+   * Lofts a closed watertight solid along increasing Y through an array of (x, z) profile slices.
+   * Mirrors `addLoftedYZ` for East (+X) wall shelves with exact outward-facing CCW winding.
+   */
+  addLoftedXZ(slices: Array<{ y: number; profileXZ: Array<[number, number]> }>): void {
+    const numSlices = slices.length;
+    if (numSlices < 2) return;
+    const k = slices[0].profileXZ.length;
+    if (k < 3) return;
+
+    const rings: number[][] = [];
+    for (let s = 0; s < numSlices; s++) {
+      const { y, profileXZ } = slices[s];
+      const ring: number[] = new Array(k);
+      for (let i = 0; i < k; i++) {
+        ring[i] = this.addVertex(profileXZ[i][0], y, profileXZ[i][1]);
+      }
+      rings.push(ring);
+    }
+
+    for (let s = 0; s < numSlices - 1; s++) {
+      const a = rings[s];
+      const b = rings[s + 1];
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k;
+        this.addQuad(a[i], b[i], b[j], a[j]);
+      }
+    }
+
+    const first = rings[0];
+    const last = rings[numSlices - 1];
+    for (let i = 1; i < k - 1; i++) {
+      // +Y end cap (outward +Y)
+      this.addTri(last[0], last[i + 1], last[i]);
+      // -Y start cap (outward -Y)
+      this.addTri(first[0], first[i], first[i + 1]);
     }
   }
 
@@ -1314,19 +1354,23 @@ export function generateBinMesh(
     });
   }
 
-  // 3. Back Label Shelf (+Y wall sculpted bullnose deck + 47° support-free organic underside cove)
-  const hasActiveNorthNotch =
-    bin.notches.north &&
-    straightRunsInfo.some((s) => s.wall === 'north' && s.straightLen >= MIN_NOTCH_STRAIGHT_LEN);
-  const labelShelfSuppressed = bin.labelShelf && hasActiveNorthNotch;
+  // 3. Label Shelf (user-selected side, or short side when labelSide === 'auto')
+  const labelWall = getLabelShelfWall(bin);
+  const isVerticalLabelWall = labelWall === 'east' || labelWall === 'west';
+  const wallSign: 1 | -1 = labelWall === 'north' || labelWall === 'east' ? 1 : -1;
+  const hasActiveLabelWallNotch =
+    isWallNotched(labelWall, bin.notches) &&
+    straightRunsInfo.some((s) => s.wall === labelWall && s.straightLen >= MIN_NOTCH_STRAIGHT_LEN);
+  const labelShelfSuppressed = bin.labelShelf && hasActiveLabelWallNotch;
   let bestLabelDeck: (LabelShelfDeckBounds & { fixedCoord: number }) | null = null;
   if (bin.labelShelf && !labelShelfSuppressed && bodyHeight - GF.FLOOR_Z > 12) {
-    const northRuns = straightRunsInfo.filter((s) => s.wall === 'north');
+    const targetRuns = straightRunsInfo.filter((s) => s.wall === labelWall);
     const fullSpan = bin.labelShelfFull !== false;
 
-    northRuns.forEach((seg, sIdx) => {
+    targetRuns.forEach((seg, sIdx) => {
       if (seg.endCoord - seg.startCoord < 8.0) return;
-      const wallInnerY = seg.fixedCoord - wallT;
+      const wallOuter = wallSign * seg.fixedCoord;
+      const wallInner = wallOuter - wallSign * wallT;
       const zTop = bodyHeight - 0.55;
       const shelfT = GF.LABEL_SHELF_THICKNESS; // 1.6 mm
       const lipR = shelfT * 0.5; // 0.8 mm smooth semicircular bullnose lip
@@ -1342,155 +1386,168 @@ export function generateBinMesh(
       );
       if (baseDepth < 4.0) return;
 
-      // Check if an East or West side notch dips below zTop near the North wall
-      const yProbe = wallInnerY - baseDepth;
-      const westSafe = !bin.notches.west || rimHeightOnWall('west', yProbe) >= zTop + 0.4;
-      const eastSafe = !bin.notches.east || rimHeightOnWall('east', yProbe) >= zTop + 0.4;
+      // Check whether adjacent perpendicular side notches dip below zTop near the label wall
+      const depthProbe = wallInner - wallSign * baseDepth;
+      const startWall: WallDir = isVerticalLabelWall ? 'south' : 'west';
+      const endWall: WallDir = isVerticalLabelWall ? 'north' : 'east';
+      const startSafe = !isWallNotched(startWall, bin.notches) || rimHeightOnWall(startWall, depthProbe) >= zTop + 0.4;
+      const endSafe = !isWallNotched(endWall, bin.notches) || rimHeightOnWall(endWall, depthProbe) >= zTop + 0.4;
 
-      const touchLeft = fullSpan && seg.leftConvex && westSafe;
-      const touchRight = fullSpan && seg.rightConvex && eastSafe;
+      const touchStart = fullSpan && seg.leftConvex && startSafe;
+      const touchEnd = fullSpan && seg.rightConvex && endSafe;
 
-      let xLo: number;
-      let xHi: number;
+      let uLo: number;
+      let uHi: number;
       if (fullSpan) {
-        xLo = touchLeft ? seg.startCoord - rEmbed : seg.startCoord + 1.2;
-        xHi = touchRight ? seg.endCoord + rEmbed : seg.endCoord - 1.2;
+        uLo = touchStart ? seg.startCoord - rEmbed : seg.startCoord + 1.2;
+        uHi = touchEnd ? seg.endCoord + rEmbed : seg.endCoord - 1.2;
       } else {
-        // Centered organic label tab (~64% width, min 26 mm)
-        const midX = (seg.startCoord + seg.endCoord) / 2;
-        const tabW = Math.min(seg.straightLen - 1.0, Math.max(26, seg.straightLen * 0.64));
-        xLo = midX - tabW / 2;
-        xHi = midX + tabW / 2;
+        // Centered organic label tab (generous width on 1-unit walls so text remains crisp)
+        const midU = (seg.startCoord + seg.endCoord) / 2;
+        const tabW =
+          seg.straightLen <= 40.0
+            ? seg.straightLen - 1.2
+            : Math.min(seg.straightLen - 1.0, Math.max(26, seg.straightLen * 0.64));
+        uLo = midU - tabW / 2;
+        uHi = midU + tabW / 2;
       }
 
-      const span = xHi - xLo;
+      const span = uHi - uLo;
       if (span < 8.0) return;
 
-      const rawX: number[] = [];
+      const rawU: number[] = [];
       const cornerSegs = 6;
       const flareLen = Math.min(6.5, (seg.endCoord - seg.startCoord) * 0.24);
       const flareSegs = 6;
-      const wingLen = Math.min(8.0, span * 0.26);
+      const wingLen = seg.straightLen <= 40.0 ? Math.min(2.8, span * 0.12) : Math.min(8.0, span * 0.26);
       const wingSegs = 8;
 
-      if (touchLeft) {
+      if (touchStart) {
         for (let i = 0; i <= cornerSegs; i++) {
           const theta = (Math.PI / 2) * (1 - i / cornerSegs);
-          rawX.push(seg.startCoord - rEmbed * Math.sin(theta));
+          rawU.push(seg.startCoord - rEmbed * Math.sin(theta));
         }
         for (let i = 1; i <= flareSegs; i++) {
-          rawX.push(seg.startCoord + (flareLen * i) / flareSegs);
+          rawU.push(seg.startCoord + (flareLen * i) / flareSegs);
         }
       } else {
         for (let i = 0; i <= wingSegs; i++) {
-          rawX.push(xLo + (wingLen * i) / wingSegs);
+          rawU.push(uLo + (wingLen * i) / wingSegs);
         }
       }
 
-      if (touchRight) {
+      if (touchEnd) {
         for (let i = 0; i < flareSegs; i++) {
-          rawX.push(seg.endCoord - flareLen + (flareLen * i) / flareSegs);
+          rawU.push(seg.endCoord - flareLen + (flareLen * i) / flareSegs);
         }
         for (let i = 0; i <= cornerSegs; i++) {
           const theta = (Math.PI / 2) * (i / cornerSegs);
-          rawX.push(seg.endCoord + rEmbed * Math.sin(theta));
+          rawU.push(seg.endCoord + rEmbed * Math.sin(theta));
         }
       } else {
         for (let i = 0; i <= wingSegs; i++) {
-          rawX.push(xHi - wingLen + (wingLen * i) / wingSegs);
+          rawU.push(uHi - wingLen + (wingLen * i) / wingSegs);
         }
       }
 
-      const xs = dedupeSortedX(rawX);
+      const us = dedupeSortedX(rawU);
       const lipArcSegs = 5;
       const coveSegs = 10;
       const maxFlareDepth = Math.min(2.2, baseDepth * 0.2);
 
-      const slices = xs.map((x) => {
-        // Exact wall-hugging back Y coordinate along NW / NE inner rounded corners
-        let yBack = wallInnerY + wallEmbed;
-        if (touchLeft && x < seg.startCoord) {
-          const dx = Math.min(rEmbed, seg.startCoord - x);
-          yBack = wallInnerY - rInner + Math.sqrt(Math.max(0, rEmbed * rEmbed - dx * dx));
-        } else if (touchRight && x > seg.endCoord) {
-          const dx = Math.min(rEmbed, x - seg.endCoord);
-          yBack = wallInnerY - rInner + Math.sqrt(Math.max(0, rEmbed * rEmbed - dx * dx));
+      const profiles = us.map((u) => {
+        // Exact wall-hugging back coordinate along inner rounded corners
+        let dBack = wallInner + wallSign * wallEmbed;
+        if (touchStart && u < seg.startCoord) {
+          const du = Math.min(rEmbed, seg.startCoord - u);
+          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+        } else if (touchEnd && u > seg.endCoord) {
+          const du = Math.min(rEmbed, u - seg.endCoord);
+          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
         }
-        const yWallCurve = Math.min(wallInnerY, yBack - wallEmbed);
+        const dWallCurve =
+          wallSign > 0
+            ? Math.min(wallInner, dBack - wallEmbed)
+            : Math.max(wallInner, dBack + wallEmbed);
 
-        // Compute front lip depth at x:
-        // - Wall-to-Wall convex ends: gentle organic concave flare melting into the side walls
-        // - Centered Tab / concave ends: graceful elliptical wing tapering smoothly into the back wall
         let localDepth = baseDepth;
-        if (touchLeft) {
-          const distFromCorner = Math.max(0, x - seg.startCoord);
+        if (touchStart) {
+          const distFromCorner = Math.max(0, u - seg.startCoord);
           if (distFromCorner < flareLen) {
-            const u = 1 - distFromCorner / flareLen;
-            const f = 0.5 - 0.5 * Math.cos(Math.PI * u);
+            const t = 1 - distFromCorner / flareLen;
+            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
             localDepth += maxFlareDepth * f * f;
           }
-        } else if (x < xLo + wingLen) {
-          const u = Math.max(0, Math.min(1, (x - xLo) / wingLen));
-          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * u), 0.78);
+        } else if (u < uLo + wingLen) {
+          const t = Math.max(0, Math.min(1, (u - uLo) / wingLen));
+          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
           localDepth *= wingScale;
         }
 
-        if (touchRight) {
-          const distFromCorner = Math.max(0, seg.endCoord - x);
+        if (touchEnd) {
+          const distFromCorner = Math.max(0, seg.endCoord - u);
           if (distFromCorner < flareLen) {
-            const u = 1 - distFromCorner / flareLen;
-            const f = 0.5 - 0.5 * Math.cos(Math.PI * u);
+            const t = 1 - distFromCorner / flareLen;
+            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
             localDepth += maxFlareDepth * f * f;
           }
-        } else if (x > xHi - wingLen) {
-          const u = Math.max(0, Math.min(1, (xHi - x) / wingLen));
-          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * u), 0.78);
+        } else if (u > uHi - wingLen) {
+          const t = Math.max(0, Math.min(1, (uHi - u) / wingLen));
+          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
           localDepth *= wingScale;
         }
 
-        const yTip = Math.min(yWallCurve - lipR * 1.4, wallInnerY - localDepth);
-        const yLipCenter = yTip + lipR;
-        const dyCove = Math.max(0.5, yWallCurve - yLipCenter);
-        const drop = Math.min(maxCoveDrop, dyCove * 1.48);
+        const dTip =
+          wallSign > 0
+            ? Math.min(dWallCurve - lipR * 1.4, wallInner - localDepth)
+            : Math.max(dWallCurve + lipR * 1.4, wallInner + localDepth);
+        const dLipCenter = dTip + wallSign * lipR;
+        const ddCove = Math.max(0.5, wallSign * (dWallCurve - dLipCenter));
+        const drop = Math.min(maxCoveDrop, ddCove * 1.48);
         const zBackBot = zFrontBot - drop;
 
-        // CCW profile in (y, z) viewed from +X (+Y right, +Z up), anchored at vertex 0 = (yBack, zTop)
-        const profileYZ: Array<[number, number]> = [
-          [yBack, zTop],
-          [yLipCenter, zTop],
+        // Profile in (depthCoord, z), star-anchored at vertex 0 = (dBack, zTop)
+        const rawProfile: Array<[number, number]> = [
+          [dBack, zTop],
+          [dLipCenter, zTop],
         ];
 
-        // Rounded semicircular bullnose leading lip (angle PI/2 -> 3*PI/2 around (yLipCenter, zTop - lipR))
         const zLipMid = zTop - lipR;
         for (let k = 1; k <= lipArcSegs; k++) {
           const ang = Math.PI / 2 + (Math.PI * k) / lipArcSegs;
-          profileYZ.push([yLipCenter + lipR * Math.cos(ang), zLipMid + lipR * Math.sin(ang)]);
+          rawProfile.push([dLipCenter + wallSign * lipR * Math.cos(ang), zLipMid + lipR * Math.sin(ang)]);
         }
 
-        // Support-free organic concave underside cove (>= 46° everywhere, vertical tangent into back wall)
-        const q0: [number, number] = [yLipCenter, zFrontBot];
-        const q1: [number, number] = [yLipCenter + dyCove * 0.45, zFrontBot - drop * 0.33];
-        const q2: [number, number] = [yWallCurve, zFrontBot - drop * 0.73];
-        const q3: [number, number] = [yWallCurve, zBackBot];
+        const q0: [number, number] = [dLipCenter, zFrontBot];
+        const q1: [number, number] = [dLipCenter + wallSign * ddCove * 0.45, zFrontBot - drop * 0.33];
+        const q2: [number, number] = [dWallCurve, zFrontBot - drop * 0.73];
+        const q3: [number, number] = [dWallCurve, zBackBot];
         for (let k = 1; k <= coveSegs; k++) {
-          profileYZ.push(evalCubicBezier2D(q0, q1, q2, q3, k / coveSegs));
+          rawProfile.push(evalCubicBezier2D(q0, q1, q2, q3, k / coveSegs));
         }
 
-        profileYZ.push([yBack, zBackBot]);
-        return { x, profileYZ };
+        rawProfile.push([dBack, zBackBot]);
+
+        // Ensure strictly CCW winding in (d, z) while keeping vertex 0 as star-center anchor
+        const profile = wallSign > 0 ? rawProfile : [rawProfile[0], ...rawProfile.slice(1).reverse()];
+        return { u, profile };
       });
 
       builder.beginComponent(sIdx === 0 ? 'label_shelf' : `label_shelf_${sIdx}`);
-      builder.addLoftedYZ(slices);
+      if (isVerticalLabelWall) {
+        builder.addLoftedXZ(profiles.map(({ u, profile }) => ({ y: u, profileXZ: profile })));
+      } else {
+        builder.addLoftedYZ(profiles.map(({ u, profile }) => ({ x: u, profileYZ: profile })));
+      }
       builder.endComponent();
 
-      // Track the widest safe flat deck across northRuns for 3D embossed label placement
-      const usableXLo = touchLeft ? seg.startCoord + 2.0 : xLo + wingLen + 0.6;
-      const usableXHi = touchRight ? seg.endCoord - 2.0 : xHi - wingLen - 0.6;
-      const usableW = usableXHi - usableXLo;
-      const flatYMin = wallInnerY - baseDepth + lipR + 0.35;
-      const flatYMax = wallInnerY - 0.35;
-      if (usableW >= 6.0 && flatYMax - flatYMin >= 3.4) {
+      // Track the widest safe flat deck across targetRuns for 3D embossed label placement
+      const usableLo = touchStart ? seg.startCoord + 1.6 : uLo + wingLen + 0.5;
+      const usableHi = touchEnd ? seg.endCoord - 1.6 : uHi - wingLen - 0.5;
+      const usableW = usableHi - usableLo;
+      const flatMin = wallSign > 0 ? wallInner - baseDepth + lipR + 0.35 : wallInner + 0.35;
+      const flatMax = wallSign > 0 ? wallInner - 0.35 : wallInner + baseDepth - lipR - 0.35;
+      if (usableW >= 6.0 && flatMax - flatMin >= 3.4) {
         const prevW = bestLabelDeck ? bestLabelDeck.usableXHi - bestLabelDeck.usableXLo : -1;
         if (
           !bestLabelDeck ||
@@ -1498,11 +1555,12 @@ export function generateBinMesh(
           (Math.abs(usableW - prevW) <= 0.1 && seg.fixedCoord > bestLabelDeck.fixedCoord)
         ) {
           bestLabelDeck = {
-            usableXLo,
-            usableXHi,
-            flatYMin,
-            flatYMax,
+            usableXLo: usableLo,
+            usableXHi: usableHi,
+            flatYMin: flatMin,
+            flatYMax: flatMax,
             zTop,
+            wall: labelWall,
             fixedCoord: seg.fixedCoord,
           };
         }

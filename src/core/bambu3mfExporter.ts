@@ -1,3 +1,4 @@
+import { pickAutoLabelColor } from './labelEngine';
 import { describeBinShape } from './shapeUtils';
 import type {
   BaseplateTileSpec,
@@ -102,30 +103,12 @@ function parseRgb(hex: string): [number, number, number] {
   ];
 }
 
-function relativeLuminance(hex: string): number {
-  const [r, g, b] = parseRgb(hex).map((v) => v / 255);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
 /**
- * Picks a high-contrast AMS filament hex color for embossed 3D label text.
- * Respects `preferred` unless it is visually too close to `bodyColor`, in which case
- * it automatically flips between crisp matte white (#FFFFFF) and charcoal (#1E2024).
+ * Always picks a contrasting Black (#1E2024) or White (#FFFFFF) label color
+ * based on the bin body's relative luminance.
  */
-export function pickContrastingLabelColor(bodyColor: string, preferred?: string): string {
-  const bodyHex = normalizeHexColor(bodyColor);
-  const [br, bg, bb] = parseRgb(bodyHex);
-
-  if (preferred && /^#[0-9a-fA-F]{6}$/.test(preferred.trim())) {
-    const prefHex = preferred.trim().toUpperCase();
-    const [pr, pg, pb] = parseRgb(prefHex);
-    const dist = Math.hypot(pr - br, pg - bg, pb - bb);
-    if (dist >= 65) {
-      return prefHex;
-    }
-  }
-
-  return relativeLuminance(bodyHex) > 0.62 ? '#1E2024' : '#FFFFFF';
+export function pickContrastingLabelColor(bodyColor: string): '#FFFFFF' | '#1E2024' {
+  return pickAutoLabelColor(normalizeHexColor(bodyColor));
 }
 
 /**
@@ -202,21 +185,15 @@ function extractSubMeshByRanges(
 }
 
 /**
- * Splits a Gridfinity bin mesh into separate Bambu Studio volumes when AMS multi-color
- * embossed labels are active (`label_glyph_*` components get their own contrasting filament slot).
+ * Splits a bin mesh into compacted `bodyMesh` and `labelMesh` (`label_glyph_*` components)
+ * so both the 3D viewport and Bambu Studio `.3mf` exports can color labels independently.
  */
-export function splitBinMeshForAms(
-  mesh: TriangleMesh,
-  binName: string,
-  bodyColor: string,
-  labelText: string,
-  amsMultiColor: boolean,
-  preferredLabelColor?: string,
-): Bambu3mfObjectVolume[] {
-  const safeBodyColor = normalizeHexColor(bodyColor);
-
-  if (!amsMultiColor || !mesh.components || mesh.components.length === 0) {
-    return [{ name: binName, mesh, color: safeBodyColor }];
+export function splitBinMeshIntoBodyAndLabel(mesh: TriangleMesh): {
+  bodyMesh: TriangleMesh;
+  labelMesh: TriangleMesh | null;
+} {
+  if (!mesh.components || mesh.components.length === 0) {
+    return { bodyMesh: mesh, labelMesh: null };
   }
 
   const glyphRanges: Array<{ indexStart: number; indexCount: number }> = [];
@@ -232,17 +209,42 @@ export function splitBinMeshForAms(
   }
 
   if (glyphRanges.length === 0 || bodyRanges.length === 0) {
-    return [{ name: binName, mesh, color: safeBodyColor }];
+    return { bodyMesh: mesh, labelMesh: null };
   }
 
   const bodyMesh = extractSubMeshByRanges(mesh, bodyRanges);
   const labelMesh = extractSubMeshByRanges(mesh, glyphRanges);
   if (labelMesh.indices.length === 0 || bodyMesh.indices.length === 0) {
+    return { bodyMesh: mesh, labelMesh: null };
+  }
+
+  return { bodyMesh, labelMesh };
+}
+
+/**
+ * Splits a Gridfinity bin mesh into separate Bambu Studio volumes so embossed 3D labels
+ * (`label_glyph_*`) always print in contrasting Black or White based on the bin's color.
+ */
+export function splitBinMeshForAms(
+  mesh: TriangleMesh,
+  binName: string,
+  bodyColor: string,
+  labelText: string,
+  amsMultiColor = true,
+): Bambu3mfObjectVolume[] {
+  const safeBodyColor = normalizeHexColor(bodyColor);
+
+  if (!amsMultiColor) {
+    return [{ name: binName, mesh, color: safeBodyColor }];
+  }
+
+  const { bodyMesh, labelMesh } = splitBinMeshIntoBodyAndLabel(mesh);
+  if (!labelMesh) {
     return [{ name: binName, mesh, color: safeBodyColor }];
   }
 
   const cleanLabel = labelText.trim();
-  const labelColor = pickContrastingLabelColor(safeBodyColor, preferredLabelColor);
+  const labelColor = pickContrastingLabelColor(safeBodyColor);
 
   return [
     { name: `${binName} — Body`, mesh: bodyMesh, color: safeBodyColor },
@@ -682,8 +684,7 @@ export function buildSingleBin3mf(
     displayName,
     bin.color,
     cleanLabel,
-    labelStyle.mode === 'embossed' && labelStyle.amsMultiColor !== false,
-    labelStyle.amsLabelColor,
+    labelStyle.mode === 'embossed',
   );
 
   return buildBambu3mfArchive({
@@ -716,7 +717,7 @@ export interface Project3mfMeshResolvers {
 /**
  * Exports an entire multi-plate auto-arranged Gridfinity project (bins, baseplate tiles,
  * edge spacers) into a single native Bambu Studio `.3mf` project file with preserved colors,
- * per-plate arrangement, deduplicated meshes, and AMS multi-color embossed labels.
+ * per-plate arrangement, deduplicated meshes, and automatic Black/White AMS embossed labels.
  */
 export function buildProject3mf(
   pack: ProjectPackResult,
@@ -727,7 +728,7 @@ export function buildProject3mf(
 ): Bambu3mfExportResult {
   const objectsByKey = new Map<string, Bambu3mfObjectSpec>();
   const plates: Bambu3mfPlateSpec[] = [];
-  const useAmsLabels = labelStyle.mode === 'embossed' && labelStyle.amsMultiColor !== false;
+  const useAmsLabels = labelStyle.mode === 'embossed';
 
   for (let pIdx = 0; pIdx < pack.plates.length; pIdx++) {
     const packedPlate = pack.plates[pIdx];
@@ -750,7 +751,6 @@ export function buildProject3mf(
             bin.color,
             cleanLabel,
             useAmsLabels,
-            labelStyle.amsLabelColor,
           );
           objectsByKey.set(objKey, { key: objKey, name, volumes });
         }

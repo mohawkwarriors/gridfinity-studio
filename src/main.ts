@@ -1,5 +1,9 @@
 import './styles/main.css';
-import { buildProject3mf, buildSingleBin3mf } from './core/bambu3mfExporter';
+import {
+  buildProject3mf,
+  buildSingleBin3mf,
+  splitBinMeshIntoBodyAndLabel,
+} from './core/bambu3mfExporter';
 import {
   estimateMeshGrams,
   generateBaseplateTileMesh,
@@ -36,7 +40,7 @@ import {
   captureHistorySnapshot,
   type HistorySnapshot,
 } from './core/history';
-import { generateLabelSheetSvg } from './core/labelEngine';
+import { generateLabelSheetSvg, pickAutoLabelColor } from './core/labelEngine';
 import {
   computeBinDrawerZ,
   computeStackValidationIssues,
@@ -54,10 +58,12 @@ import {
   describeBinShape,
   getBinCells,
   getBinOccupiedDrawerCells,
+  getLabelShelfWall,
   getNotchEligibility,
   isBinInsideDrawer,
   isCustomShapeBin,
   rotateCellsCW,
+  rotateLabelSideCW,
   shapeCellsKey,
 } from './core/shapeUtils';
 import { createInitialState, sanitizeLabelText, sanitizeProjectState } from './core/stateSanitizer';
@@ -72,6 +78,8 @@ import type {
   CellCoord,
   DrawerLayer,
   DrawerUnit,
+  LabelSide,
+  LabelWall,
   ProjectPackResult,
   ProjectState,
   SpacerAlignment,
@@ -137,7 +145,10 @@ class GridfinityStudioApp {
   private state: ProjectState;
   private viewport: Viewport3D | null = null;
   private history = new HistoryManager<HistorySnapshot>(50);
-  private meshCache = new Map<string, { mesh: TriangleMesh; metrics: BinMetrics }>();
+  private meshCache = new Map<
+    string,
+    { mesh: TriangleMesh; bodyMesh: TriangleMesh; labelMesh: TriangleMesh | null; metrics: BinMetrics }
+  >();
   private baseplateMeshCache = new Map<string, TriangleMesh>();
   private spacerMeshCache = new Map<string, TriangleMesh>();
   private packCacheKey = '';
@@ -340,16 +351,29 @@ class GridfinityStudioApp {
       bin.floorScoopFull ? 1 : 0,
       bin.labelShelf ? 1 : 0,
       bin.labelShelfFull ? 1 : 0,
+      bin.labelSide ?? 'auto',
       bin.labelText,
       this.getLabelStyleKey(),
     ].join(':');
   }
 
-  private getBinGeometry(bin: BinConfig): { mesh: TriangleMesh; metrics: BinMetrics } {
+  private getBinGeometry(bin: BinConfig): {
+    mesh: TriangleMesh;
+    bodyMesh: TriangleMesh;
+    labelMesh: TriangleMesh | null;
+    metrics: BinMetrics;
+  } {
     const key = this.getBinGeometryKey(bin);
     let cached = this.meshCache.get(key);
     if (!cached) {
-      cached = generateBinMesh(bin, this.state.heightSystem, this.state.labelStyle);
+      const generated = generateBinMesh(bin, this.state.heightSystem, this.state.labelStyle);
+      const { bodyMesh, labelMesh } = splitBinMeshIntoBodyAndLabel(generated.mesh);
+      cached = {
+        mesh: generated.mesh,
+        bodyMesh,
+        labelMesh,
+        metrics: generated.metrics,
+      };
       if (this.meshCache.size > 80) {
         const firstKey = this.meshCache.keys().next().value;
         if (firstKey) this.meshCache.delete(firstKey);
@@ -798,15 +822,16 @@ class GridfinityStudioApp {
     const hasBins = this.state.bins.length > 0;
     const singleHasAmsLabel =
       this.state.labelStyle.mode === 'embossed' &&
-      this.state.labelStyle.amsMultiColor !== false &&
       bin.labelShelf &&
       bin.labelText.trim().length > 0 &&
-      !clampNotchesForBin(bin, bin.notches).north;
+      !clampNotchesForBin(bin, bin.notches)[getLabelShelfWall(bin)];
     const multiHasAmsLabel =
       this.state.labelStyle.mode === 'embossed' &&
-      this.state.labelStyle.amsMultiColor !== false &&
       this.state.bins.some(
-        (b) => b.labelShelf && b.labelText.trim().length > 0 && !clampNotchesForBin(b, b.notches).north,
+        (b) =>
+          b.labelShelf &&
+          b.labelText.trim().length > 0 &&
+          !clampNotchesForBin(b, b.notches)[getLabelShelfWall(b)],
       );
 
     const exportBtnHtml =
@@ -1317,7 +1342,18 @@ class GridfinityStudioApp {
     const notchesOn = notchesAllowed && hasAnyNotch(bin);
     const eligibleSides = (['north', 'south', 'east', 'west'] as const).filter((side) => notchElig[side]);
     const allEligibleOn = eligibleSides.length > 0 && eligibleSides.every((side) => effectiveNotches[side]);
-    const labelSuppressed = bin.labelShelf && effectiveNotches.north;
+    const labelWall = getLabelShelfWall(bin);
+    const labelSide: LabelSide = bin.labelSide ?? 'auto';
+    const labelWallNames: Record<LabelWall, string> = {
+      north: 'Back',
+      south: 'Front',
+      east: 'Right',
+      west: 'Left',
+    };
+    const labelWallName = labelWallNames[labelWall];
+    const autoLabelHex = pickAutoLabelColor(bin.color);
+    const autoLabelName = autoLabelHex === '#FFFFFF' ? 'White' : 'Black';
+    const labelSuppressed = bin.labelShelf && effectiveNotches[labelWall];
     const activeIdx = this.state.bins.findIndex((b) => b.id === bin.id);
     const isLayer2 = this.state.mode === 'multi' && bin.drawerLayer === 1;
 
@@ -1376,7 +1412,11 @@ class GridfinityStudioApp {
       <div class="card-section">
         <div class="row-between">
           <label class="field-label" for="bin-label-input">Bin Label</label>
-          <span class="field-meta">${this.state.labelStyle.mode === 'embossed' ? '3D Embossed' : 'Flat Sticker'}</span>
+          <span class="field-meta" title="Label placed on ${labelWallName} wall${labelSide === 'auto' ? ' (auto short side)' : ''} in auto-contrasting ${autoLabelName}">${
+            this.state.labelStyle.mode === 'embossed'
+              ? `${labelWallName} · <span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:${autoLabelHex};margin:0 3px 1px 1px;"></span>${autoLabelName}`
+              : `${labelWallName} · Sticker`
+          }</span>
         </div>
         <div class="label-input-row">
           <input
@@ -1390,7 +1430,30 @@ class GridfinityStudioApp {
           />
           <button id="btn-clear-label" type="button" class="mini-icon-btn" title="Clear label" aria-label="Clear bin label" style="${bin.labelText.trim().length > 0 ? '' : 'display:none'}">×</button>
         </div>
-        <div id="label-north-warn" class="inline-note" style="margin-top:6px;${labelSuppressed && bin.labelText.trim().length > 0 ? '' : 'display:none'}">${ICONS.alert}<span>Back wall is notched — un-notch Back wall to print 3D label shelf.</span></div>
+        <div class="label-side-seg" role="group" aria-label="Label side wall">
+          ${(
+            [
+              ['auto', 'Short', 'Automatically pick the short side'],
+              ['north', 'Back', 'Back wall (+Y)'],
+              ['south', 'Front', 'Front wall (−Y)'],
+              ['west', 'Left', 'Left wall (−X)'],
+              ['east', 'Right', 'Right wall (+X)'],
+            ] as Array<[LabelSide, string, string]>
+          )
+            .map(
+              ([sideVal, text, tip]) => `
+            <button
+              type="button"
+              data-label-side="${sideVal}"
+              class="${labelSide === sideVal ? 'active' : ''}"
+              title="${tip}"
+              aria-pressed="${labelSide === sideVal}"
+            >${text}</button>
+          `,
+            )
+            .join('')}
+        </div>
+        <div id="label-north-warn" class="inline-note" style="margin-top:6px;${labelSuppressed && bin.labelText.trim().length > 0 ? '' : 'display:none'}">${ICONS.alert}<span>${labelWallName} wall is notched — pick another label side or un-notch ${labelWallName} wall.</span></div>
 
         <div class="swatch-row" role="group" aria-label="Filament preview color">
           ${FILAMENT_COLORS.map(
@@ -1524,9 +1587,9 @@ class GridfinityStudioApp {
 
             <div class="adv-feature-group">
               <div class="adv-row">
-                <span class="adv-row-label">Label Shelf</span>
+                <span class="adv-row-label">Short-Side Label Shelf</span>
                 <label class="switch">
-                  <input id="toggle-label" type="checkbox" aria-label="Toggle label shelf" ${bin.labelShelf ? 'checked' : ''} />
+                  <input id="toggle-label" type="checkbox" aria-label="Toggle short-side label shelf" ${bin.labelShelf ? 'checked' : ''} />
                   <span class="switch-track"></span>
                 </label>
               </div>
@@ -1544,7 +1607,7 @@ class GridfinityStudioApp {
 
             ${
               labelSuppressed
-                ? `<div class="inline-note">${ICONS.alert}<span>Paused while Back wall is notched.</span></div>`
+                ? `<div class="inline-note">${ICONS.alert}<span>Paused while ${labelWallName} short wall is notched.</span></div>`
                 : ''
             }
 
@@ -1606,8 +1669,9 @@ class GridfinityStudioApp {
         clearLabelBtn.style.display = nextVal.length > 0 ? '' : 'none';
       }
       if (northWarnEl) {
+        const wall = getLabelShelfWall(target);
         northWarnEl.style.display =
-          target.labelShelf && clampNotchesForBin(target, target.notches).north && nextVal.length > 0 ? '' : 'none';
+          target.labelShelf && clampNotchesForBin(target, target.notches)[wall] && nextVal.length > 0 ? '' : 'none';
       }
 
       // Safe dataset matching (never interpolates untrusted bin IDs into CSS selectors)
@@ -1642,6 +1706,19 @@ class GridfinityStudioApp {
       this.mutateActiveBin((b) => {
         b.labelText = '';
       }, 'Clear bin label');
+    });
+
+    // Label side picker (Short / Back / Front / Left / Right)
+    card.querySelectorAll<HTMLButtonElement>('[data-label-side]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSide = btn.dataset.labelSide as LabelSide;
+        this.mutateActiveBin((b) => {
+          b.labelSide = nextSide;
+          if (!b.labelShelf && (nextSide !== 'auto' || b.labelText.trim().length > 0)) {
+            b.labelShelf = true;
+          }
+        }, 'Change label side');
+      });
     });
 
     // Filament swatch picker
@@ -1866,29 +1943,11 @@ class GridfinityStudioApp {
           this.state.labelStyle.mode === 'embossed'
             ? `
           <div class="adv-row" style="margin-top:10px;">
-            <span class="adv-row-label">AMS 2-Color Labels</span>
-            <label class="switch" title="Assign embossed label text to a contrasting AMS filament slot in .3mf exports">
-              <input id="toggle-ams-labels" type="checkbox" aria-label="Enable AMS multi-color embossed labels" ${this.state.labelStyle.amsMultiColor !== false ? 'checked' : ''} />
-              <span class="switch-track"></span>
-            </label>
+            <span class="adv-row-label">AMS Label Color</span>
+            <span class="field-meta" title="Embossed labels automatically use Black or White filament based on each bin's color">
+              <span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:#FFFFFF;margin-right:2px;"></span><span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:#1E2024;margin-right:4px;"></span>Auto B/W
+            </span>
           </div>
-          ${
-            this.state.labelStyle.amsMultiColor !== false
-              ? `
-            <div class="adv-row" style="margin-top:6px;">
-              <span class="adv-row-sub">Label Filament</span>
-              <div class="ams-color-seg" role="group" aria-label="AMS label text filament color">
-                <button id="ams-color-white" type="button" class="ams-swatch-btn ${this.state.labelStyle.amsLabelColor.toUpperCase() === '#FFFFFF' ? 'active' : ''}" aria-pressed="${this.state.labelStyle.amsLabelColor.toUpperCase() === '#FFFFFF'}">
-                  <span class="ams-swatch-chip" style="background:#FFFFFF"></span>White
-                </button>
-                <button id="ams-color-dark" type="button" class="ams-swatch-btn ${this.state.labelStyle.amsLabelColor.toUpperCase() === '#1E2024' ? 'active' : ''}" aria-pressed="${this.state.labelStyle.amsLabelColor.toUpperCase() === '#1E2024'}">
-                  <span class="ams-swatch-chip" style="background:#1E2024"></span>Black
-                </button>
-              </div>
-            </div>
-          `
-              : ''
-          }
         `
             : ''
         }
@@ -1982,27 +2041,6 @@ class GridfinityStudioApp {
       this.renderUI(false);
     });
 
-    card.querySelector<HTMLInputElement>('#toggle-ams-labels')?.addEventListener('change', (e) => {
-      this.recordUndo('Toggle AMS multi-color labels');
-      this.state.labelStyle.amsMultiColor = (e.target as HTMLInputElement).checked;
-      this.saveState();
-      this.renderUI(false);
-    });
-    card.querySelector('#ams-color-white')?.addEventListener('click', () => {
-      if (this.state.labelStyle.amsLabelColor.toUpperCase() === '#FFFFFF') return;
-      this.recordUndo('Set AMS label filament white');
-      this.state.labelStyle.amsLabelColor = '#FFFFFF';
-      this.saveState();
-      this.renderUI(false);
-    });
-    card.querySelector('#ams-color-dark')?.addEventListener('click', () => {
-      if (this.state.labelStyle.amsLabelColor.toUpperCase() === '#1E2024') return;
-      this.recordUndo('Set AMS label filament black');
-      this.state.labelStyle.amsLabelColor = '#1E2024';
-      this.saveState();
-      this.renderUI(false);
-    });
-
     card.querySelectorAll<HTMLButtonElement>('[data-plate-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.state.selectedPlateIndex = Number(btn.dataset.plateIdx) || 0;
@@ -2067,7 +2105,19 @@ class GridfinityStudioApp {
         </div>
 
         <div class="shape-axis-cue" aria-hidden="true">
-          <span>Back (+Y · Label)</span>
+          <span>${(() => {
+            const wall = getLabelShelfWall(bin);
+            const isAuto = !bin.labelSide || bin.labelSide === 'auto';
+            const tag =
+              wall === 'east'
+                ? 'Right (+X)'
+                : wall === 'west'
+                  ? 'Left (−X)'
+                  : wall === 'south'
+                    ? 'Front (−Y)'
+                    : 'Back (+Y)';
+            return `Label: ${tag}${isAuto ? ' · Short' : ''}`;
+          })()}</span>
           <span>7×7 max</span>
         </div>
 
@@ -2582,18 +2632,17 @@ class GridfinityStudioApp {
             ls.mode === 'embossed'
               ? `
             <div class="adv-row">
-              <span class="adv-row-label">AMS 2-Color Text</span>
-              <label class="switch" title="Split embossed text into a contrasting AMS filament slot in Bambu .3mf exports">
-                <input id="ls-ams-toggle" type="checkbox" aria-label="AMS two-color embossed labels" ${ls.amsMultiColor !== false ? 'checked' : ''} />
-                <span class="switch-track"></span>
-              </label>
+              <span class="adv-row-label">Label Contrast</span>
+              <span class="field-meta" title="Automatically chooses Black or White based on each bin's color">
+                <span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:#FFFFFF;margin-right:2px;"></span><span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:#1E2024;margin-right:4px;"></span>Auto B/W
+              </span>
             </div>
           `
               : ''
           }
 
           <button id="btn-apply-labels-all" type="button" class="quiet-outline-btn full-w">
-            ${ICONS.check} Apply Uniform Shelf to All Trays
+            ${ICONS.check} Apply Label Shelf to All Trays
           </button>
         </div>
 
@@ -2669,17 +2718,13 @@ class GridfinityStudioApp {
       if (!this.state.labelStyle.shelfFull) return;
       updateLabelStyle(() => (this.state.labelStyle.shelfFull = false), 'Tab shelf default');
     });
-    card.querySelector<HTMLInputElement>('#ls-ams-toggle')?.addEventListener('change', (e) => {
-      const checked = (e.target as HTMLInputElement).checked;
-      updateLabelStyle(() => (this.state.labelStyle.amsMultiColor = checked), 'Toggle AMS 2-color labels');
-    });
     card.querySelector('#btn-apply-labels-all')?.addEventListener('click', () => {
-      this.recordUndo('Apply uniform label shelf to all');
+      this.recordUndo('Apply short-side label shelf to all');
       let applied = 0;
       for (const b of this.state.bins) {
         b.labelShelf = true;
         b.labelShelfFull = this.state.labelStyle.shelfFull;
-        if (!clampNotchesForBin(b, b.notches).north) applied++;
+        if (!clampNotchesForBin(b, b.notches)[getLabelShelfWall(b)]) applied++;
       }
       this.saveState();
       this.renderUI(false);
@@ -3110,17 +3155,43 @@ class GridfinityStudioApp {
       });
     };
 
-    if (activePreview === 'selected') {
-      const { mesh } = this.getBinGeometry(activeBin);
-      if (needsSceneUpload) {
+    const pushBinSceneItems = (
+      id: string,
+      bin: BinConfig,
+      tx: number,
+      ty: number,
+      tz: number,
+      rotated: boolean,
+      selected: boolean,
+      castShadow: boolean,
+    ) => {
+      const { bodyMesh, labelMesh } = this.getBinGeometry(bin);
+      const isIdentity = tx === 0 && ty === 0 && tz === 0 && !rotated;
+      items.push({
+        id,
+        binId: bin.id,
+        mesh: isIdentity ? bodyMesh : transformMesh(bodyMesh, tx, ty, tz, rotated),
+        color: bin.color,
+        selected,
+        castShadow,
+        shadowCells: buildShadowCells(bin, tx, ty, rotated),
+      });
+      if (labelMesh) {
         items.push({
-          id: activeBin.id,
-          binId: activeBin.id,
-          mesh,
-          color: activeBin.color,
+          id: `${id}:label`,
+          binId: bin.id,
+          mesh: isIdentity ? labelMesh : transformMesh(labelMesh, tx, ty, tz, rotated),
+          color: pickAutoLabelColor(bin.color),
           selected: false,
-          shadowCells: buildShadowCells(activeBin, 0, 0, false),
+          castShadow: false,
+          pickable: true,
         });
+      }
+    };
+
+    if (activePreview === 'selected') {
+      if (needsSceneUpload) {
+        pushBinSceneItems(activeBin.id, activeBin, 0, 0, 0, false, false, true);
         const spanX = Math.max(activeBin.gridX + 4, 6) * GF.PITCH;
         const spanY = Math.max(activeBin.gridY + 4, 6) * GF.PITCH;
         floor = {
@@ -3140,15 +3211,16 @@ class GridfinityStudioApp {
             const cx = placed.x + placed.width / 2;
             const cy = placed.y + placed.depth / 2;
             if (placed.kind === 'bin' && placed.bin) {
-              const { mesh } = this.getBinGeometry(placed.bin);
-              items.push({
-                id: placed.id,
-                binId: placed.bin.id,
-                mesh: transformMesh(mesh, cx, cy, 0, placed.rotated),
-                color: placed.bin.color,
-                selected: placed.bin.id === this.state.selectedBinId,
-                shadowCells: buildShadowCells(placed.bin, cx, cy, placed.rotated),
-              });
+              pushBinSceneItems(
+                placed.id,
+                placed.bin,
+                cx,
+                cy,
+                0,
+                placed.rotated,
+                placed.bin.id === this.state.selectedBinId,
+                true,
+              );
             } else if (placed.kind === 'baseplate' && placed.tile) {
               const mesh = this.getBaseplateTileMesh(placed.tile, bp.style);
               items.push({
@@ -3217,7 +3289,6 @@ class GridfinityStudioApp {
         // 2. Placed Layer 1 & Layer 2 bins seated at exact Gridfinity Z offsets
         for (const bin of this.state.bins) {
           if (!isBinInsideDrawer(bin, this.state.drawerCols, this.state.drawerRows)) continue;
-          const { mesh } = this.getBinGeometry(bin);
           const cx = (bin.drawerX! + bin.gridX / 2) * GF.PITCH;
           const cy = (bin.drawerY! + bin.gridY / 2) * GF.PITCH;
           const seated = computeBinDrawerZ(
@@ -3231,15 +3302,16 @@ class GridfinityStudioApp {
             supportMap,
           );
           const isL2 = (bin.drawerLayer ?? 0) === 1;
-          items.push({
-            id: bin.id,
-            binId: bin.id,
-            mesh: transformMesh(mesh, cx, cy, seated.z, false),
-            color: bin.color,
-            selected: bin.id === this.state.selectedBinId,
-            castShadow: !isL2 && !bp.enabled,
-            shadowCells: buildShadowCells(bin, cx, cy, false),
-          });
+          pushBinSceneItems(
+            bin.id,
+            bin,
+            cx,
+            cy,
+            seated.z,
+            false,
+            bin.id === this.state.selectedBinId,
+            !isL2 && !bp.enabled,
+          );
         }
 
         floor = {
@@ -3382,6 +3454,7 @@ class GridfinityStudioApp {
     bin.dividersX = bin.dividersY;
     bin.dividersY = prevDivX;
     bin.notches = clampNotchesForBin(bin, rotateNotchesCW(bin.notches));
+    bin.labelSide = rotateLabelSideCW(bin.labelSide);
     bin.drawerX = nextX;
     bin.drawerY = nextY;
     bin.name = `${describeBinShape(bin)} Tray`;

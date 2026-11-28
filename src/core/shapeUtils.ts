@@ -1,4 +1,4 @@
-import type { BinConfig, CellCoord, NotchSides } from './types';
+import type { BinConfig, CellCoord, LabelSide, LabelWall, NotchSides } from './types';
 
 export function cellKey(x: number, y: number): string {
   return `${x},${y}`;
@@ -404,4 +404,35 @@ export function clampNotchesForBin(
     west: Boolean(notches.west && elig.west),
   };
 }
+
+/**
+ * Resolves which exterior wall carries the bin's label shelf and 3D embossed text.
+ * - When `labelSide` is `'auto'` (default): picks the short side (`'east'` when `gridX > gridY`, `'north'` when `gridY >= gridX`).
+ * - Otherwise returns the user-chosen wall (`'north' | 'south' | 'east' | 'west'`).
+ */
+export function getLabelShelfWall(bin: Pick<BinConfig, 'gridX' | 'gridY'> & { labelSide?: LabelSide }): LabelWall {
+  if (bin.labelSide && bin.labelSide !== 'auto') {
+    return bin.labelSide;
+  }
+  return bin.gridX > bin.gridY ? 'east' : 'north';
+}
+
+/**
+ * Rotates an explicit label side 90° clockwise (`north -> east -> south -> west`); preserves `'auto'`.
+ */
+export function rotateLabelSideCW(side: LabelSide | undefined): LabelSide {
+  switch (side) {
+    case 'north':
+      return 'east';
+    case 'east':
+      return 'south';
+    case 'south':
+      return 'west';
+    case 'west':
+      return 'north';
+    default:
+      return 'auto';
+  }
+}
+
 
