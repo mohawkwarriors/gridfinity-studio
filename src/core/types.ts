@@ -27,8 +27,6 @@ export interface NotchSides {
 
 export type CellCoord = [number, number];
 
-export type DrawerDrawTool = 'paint' | 'rect';
-
 export type DrawerLayer = 0 | 1;
 
 export type BaseplateStyle = 'skeleton';
@@ -111,8 +109,9 @@ export interface BinConfig {
   notches: NotchSides;     // Side finger-scoop cutouts (corners preserved)
   dividersX: number;       // 1..6 compartments along X (1 = no dividers)
   dividersY: number;       // 1..6 compartments along Y (1 = no dividers)
-  floorScoop: boolean;     // Curved front (-Y) floor finger scoop
-  floorScoopFull: boolean; // True = wall-to-wall touching both ends; false = organically tapered inset
+  floorScoop: boolean;       // Curved front (-Y) circular quarter-fillet floor scoop
+  floorScoopFull: boolean;   // True = wall-to-wall touching both ends; false = organically tapered inset
+  floorScoopRadius: number;  // Circular fillet radius in mm (4..18, default 12; auto-clamped to bin height/notch)
   labelShelf: boolean;     // Overhanging label tab (auto-skips if target wall is notched)
   labelShelfFull: boolean; // True = wall-to-wall touching both ends; false = centered organic tab
   labelSide: LabelSide;    // 'auto' (short side) or explicit 'north' | 'south' | 'east' | 'west'
@@ -142,7 +141,6 @@ export interface ProjectState {
   drawerDepthMm: number;
   drawerHeightMm: number | null;
   drawerUnit: DrawerUnit;
-  drawTool: DrawerDrawTool;
   autofillStrategy: AutofillStrategy;
   activeLayer: DrawerLayer;
   explodeLayers: boolean;

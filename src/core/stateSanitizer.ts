@@ -15,7 +15,6 @@ import type {
   BedPresetId,
   BinConfig,
   CellCoord,
-  DrawerDrawTool,
   DrawerLayer,
   DrawerUnit,
   HeightPreset,
@@ -170,6 +169,7 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
     dividersY: clampInt(obj.dividersY, 1, 6, fallback.dividersY),
     floorScoop: typeof obj.floorScoop === 'boolean' ? obj.floorScoop : fallback.floorScoop,
     floorScoopFull: typeof obj.floorScoopFull === 'boolean' ? obj.floorScoopFull : fallback.floorScoopFull,
+    floorScoopRadius: clampInt(obj.floorScoopRadius, 4, 18, fallback.floorScoopRadius),
     labelShelf: typeof obj.labelShelf === 'boolean' ? obj.labelShelf : fallback.labelShelf,
     labelShelfFull: typeof obj.labelShelfFull === 'boolean' ? obj.labelShelfFull : fallback.labelShelfFull,
     labelSide:
@@ -248,7 +248,6 @@ export function createInitialState(): ProjectState {
     drawerDepthMm: 4 * GF.PITCH,
     drawerHeightMm: null,
     drawerUnit: 'mm',
-    drawTool: 'paint',
     autofillStrategy: 'balanced',
     activeLayer: 0,
     explodeLayers: false,
@@ -290,7 +289,6 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
       ? (obj.bedPresetId as BedPresetId)
       : fallback.bedPresetId;
   const drawerUnit: DrawerUnit = obj.drawerUnit === 'in' ? 'in' : 'mm';
-  const drawTool: DrawerDrawTool = obj.drawTool === 'rect' ? 'rect' : 'paint';
   const autofillStrategy: AutofillStrategy =
     obj.autofillStrategy === 'large' || obj.autofillStrategy === 'compact'
       ? obj.autofillStrategy
@@ -354,7 +352,6 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     drawerDepthMm: fit.depthMm,
     drawerHeightMm: fit.heightMm,
     drawerUnit,
-    drawTool,
     autofillStrategy,
     activeLayer,
     explodeLayers: Boolean(obj.explodeLayers),

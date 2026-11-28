@@ -15,7 +15,6 @@ import type { CellCoord } from '../src/core/types';
 import { findOpenDrawerSlot, isDrawerCellsFree } from '../src/ui/drawerGrid';
 import {
   getCenteredSingleOrigin,
-  SINGLE_SHAPE_PRESETS,
   toggleSingleShapeCell,
 } from '../src/ui/singleShapeGrid';
 
@@ -203,7 +202,6 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
     const sanitized = sanitizeProjectState({
       mode: 'multi',
       previewMode: 'selected',
-      drawTool: 'paint',
       bins: [
         {
           id: 'my-l',
@@ -225,12 +223,11 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
     });
 
     expect(sanitized.previewMode).toBe('drawer');
-    expect(sanitized.drawTool).toBe('paint');
     expect(sanitized.bins[0].cells).toEqual([[0, 0], [1, 0], [0, 1]]);
     expect(sanitized.bins[1].cells).toBeUndefined();
   });
 
-  it('supports Single-Bin cell carving, extending, connectivity guards, and custom presets', () => {
+  it('supports Single-Bin cell carving, extending, connectivity guards, and custom shapes', () => {
     const rect2x2 = createDefaultBin({ gridX: 2, gridY: 2 });
     const { ox, oy } = getCenteredSingleOrigin(rect2x2); // (2, 2) on 7x7
 
@@ -273,17 +270,23 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
     const oneOrigin = getCenteredSingleOrigin(oneByOne);
     expect(toggleSingleShapeCell(oneByOne, oneOrigin.ox, oneOrigin.oy).ok).toBe(false);
 
-    // Every quick preset builds a watertight mesh
-    for (const preset of SINGLE_SHAPE_PRESETS) {
+    // Common painted polyomino shapes build watertight meshes
+    const commonShapes: Array<{ title: string; gridX: number; gridY: number; cells: CellCoord[] }> = [
+      { title: 'L-shape (3×2)', gridX: 3, gridY: 2, cells: [[0, 0], [1, 0], [2, 0], [0, 1]] },
+      { title: 'T-shape (3×2)', gridX: 3, gridY: 2, cells: [[1, 0], [0, 1], [1, 1], [2, 1]] },
+      { title: 'U-shape (3×2)', gridX: 3, gridY: 2, cells: [[0, 0], [1, 0], [2, 0], [0, 1], [2, 1]] },
+      { title: 'Plus shape (3×3)', gridX: 3, gridY: 3, cells: [[1, 0], [0, 1], [1, 1], [2, 1], [1, 2]] },
+    ];
+    for (const shape of commonShapes) {
       const bin = createDefaultBin({
-        gridX: preset.gridX,
-        gridY: preset.gridY,
-        cells: preset.cells,
+        gridX: shape.gridX,
+        gridY: shape.gridY,
+        cells: shape.cells,
         heightPreset: 'half',
         stackable: true,
       });
       const { mesh } = generateBinMesh(bin, 'trycer');
-      expect(validateMesh(mesh).isWatertight, preset.title).toBe(true);
+      expect(validateMesh(mesh).isWatertight, shape.title).toBe(true);
     }
   });
 });

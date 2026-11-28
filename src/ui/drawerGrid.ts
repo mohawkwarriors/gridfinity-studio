@@ -12,7 +12,7 @@ import {
   normalizeShapeCells,
   pickLabelAnchorCell,
 } from '../core/shapeUtils';
-import type { BinConfig, CellCoord, DrawerDrawTool, DrawerLayer, HeightSystem } from '../core/types';
+import type { BinConfig, CellCoord, DrawerLayer, HeightSystem } from '../core/types';
 
 export interface DrawerGridCallbacks {
   onSelectBin: (binId: string) => void;
@@ -167,7 +167,7 @@ function orthogonalSteps(x0: number, y0: number, x1: number, y1: number): CellCo
 
 /**
  * Renders an interactive 2D Gridfinity drawer layout supporting 2-layer stacked planning,
- * click-and-drag freeform polyomino painting (L/T/U/Z/+), box drawing, and uniform bin labels.
+ * click-and-drag freeform polyomino painting (L/T/U/Z/+), and uniform bin labels.
  */
 export function renderDrawerGrid(
   container: HTMLElement,
@@ -176,7 +176,6 @@ export function renderDrawerGrid(
   bins: BinConfig[],
   selectedBinId: string,
   heightSystem: HeightSystem,
-  drawTool: DrawerDrawTool,
   callbacks: DrawerGridCallbacks,
   layerOpts: DrawerGridLayerOptions = {},
 ): void {
@@ -215,11 +214,9 @@ export function renderDrawerGrid(
     return expectedZ !== null;
   };
 
-  // Drag-to-create state
-  let activeMode: DrawerDrawTool | null = null;
+  // Drag-to-paint state
+  let isDrawing = false;
   let activePointerId: number | null = null;
-  let dragStart: { x: number; y: number } | null = null;
-  let dragEnd: { x: number; y: number } | null = null;
   let strokeCells: CellCoord[] = [];
   let strokeSet = new Set<string>();
   let strokeAnchorZ: number | null = null;
@@ -244,65 +241,37 @@ export function renderDrawerGrid(
     return { x, y };
   };
 
-  const buildRectCells = (x0: number, y0: number, w: number, h: number): CellCoord[] => {
-    const out: CellCoord[] = [];
-    for (let dy = 0; dy < h; dy++) {
-      for (let dx = 0; dx < w; dx++) out.push([x0 + dx, y0 + dy]);
-    }
-    return out;
-  };
-
   const renderStrokePreview = () => {
     clearPreviewNodes();
-    if (!activeMode) return;
+    if (!isDrawing || strokeCells.length === 0) return;
 
-    if (activeMode === 'rect' && dragStart && dragEnd) {
-      const x0 = Math.min(dragStart.x, dragEnd.x);
-      const y0 = Math.min(dragStart.y, dragEnd.y);
-      const w = Math.min(7, Math.abs(dragEnd.x - dragStart.x) + 1);
-      const h = Math.min(7, Math.abs(dragEnd.y - dragStart.y) + 1);
-      const rectCells = buildRectCells(x0, y0, w, h);
-      const valid = isCellsValidForActiveLayer(rectCells);
+    const norm = normalizeShapeCells(strokeCells);
+    const isCustom = norm.cells.length < norm.gridX * norm.gridY;
+    const previewLabel = describeBinShape({
+      gridX: norm.gridX,
+      gridY: norm.gridY,
+      cells: isCustom ? norm.cells : undefined,
+    });
+    const anchorLocal = pickLabelAnchorCell(norm.cells);
+    const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
 
-      const previewEl = document.createElement('div');
-      previewEl.className = valid ? 'drawer-drag-preview' : 'drawer-drag-preview invalid';
-      previewEl.style.gridColumn = `${x0 + 1} / span ${w}`;
-      previewEl.style.gridRow = `${rows - (y0 + h) + 1} / span ${h}`;
-      previewEl.textContent = valid ? `${w}×${h}` : activeLayer === 1 ? 'Need L1 Half' : 'Overlap';
-      board.appendChild(previewEl);
-      previewNodes.push(previewEl);
-      return;
-    }
-
-    if (activeMode === 'paint' && strokeCells.length > 0) {
-      const norm = normalizeShapeCells(strokeCells);
-      const isCustom = norm.cells.length < norm.gridX * norm.gridY;
-      const previewLabel = describeBinShape({
-        gridX: norm.gridX,
-        gridY: norm.gridY,
-        cells: isCustom ? norm.cells : undefined,
-      });
-      const anchorLocal = pickLabelAnchorCell(norm.cells);
-      const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
-
-      for (const [cx, cy] of strokeCells) {
-        const el = document.createElement('div');
-        el.className = 'drawer-drag-cell';
-        if (strokeSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
-        if (strokeSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
-        if (strokeSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
-        if (strokeSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
-        el.style.gridColumn = String(cx + 1);
-        el.style.gridRow = String(rows - cy);
-        if (cellKey(cx, cy) === anchorAbsKey) {
-          const span = document.createElement('span');
-          span.className = 'drag-cell-tag';
-          span.textContent = previewLabel;
-          el.appendChild(span);
-        }
-        board.appendChild(el);
-        previewNodes.push(el);
+    for (const [cx, cy] of strokeCells) {
+      const el = document.createElement('div');
+      el.className = 'drawer-drag-cell';
+      if (strokeSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
+      if (strokeSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
+      if (strokeSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
+      if (strokeSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
+      el.style.gridColumn = String(cx + 1);
+      el.style.gridRow = String(rows - cy);
+      if (cellKey(cx, cy) === anchorAbsKey) {
+        const span = document.createElement('span');
+        span.className = 'drag-cell-tag';
+        span.textContent = previewLabel;
+        el.appendChild(span);
       }
+      board.appendChild(el);
+      previewNodes.push(el);
     }
   };
 
@@ -339,10 +308,8 @@ export function renderDrawerGrid(
   };
 
   const cancelDrag = () => {
-    activeMode = null;
+    isDrawing = false;
     activePointerId = null;
-    dragStart = null;
-    dragEnd = null;
     strokeCells = [];
     strokeSet.clear();
     strokeAnchorZ = null;
@@ -351,47 +318,29 @@ export function renderDrawerGrid(
   };
 
   const finishDrag = () => {
-    if (!activeMode) {
+    if (!isDrawing || strokeCells.length === 0) {
       cancelDrag();
       return;
     }
 
-    if (activeMode === 'rect' && dragStart && dragEnd) {
-      const x0 = Math.min(dragStart.x, dragEnd.x);
-      const y0 = Math.min(dragStart.y, dragEnd.y);
-      const w = Math.min(7, Math.abs(dragEnd.x - dragStart.x) + 1);
-      const h = Math.min(7, Math.abs(dragEnd.y - dragStart.y) + 1);
-      const valid = isCellsValidForActiveLayer(buildRectCells(x0, y0, w, h));
-      cancelDrag();
-      if (valid) {
-        callbacks.onCreateShapeAt(x0, y0, w, h, undefined);
-      }
-      return;
-    }
-
-    if (activeMode === 'paint' && strokeCells.length > 0) {
-      const raw = strokeCells.slice();
-      cancelDrag();
-
-      // Fill interior holes ONLY when every hole cell is also valid on the active layer (including L2 support!)
-      const filled = fillInteriorHoles(raw);
-      const useCells = isCellsValidForActiveLayer(filled) ? filled : raw;
-      if (!isCellsValidForActiveLayer(useCells)) return;
-
-      const norm = normalizeShapeCells(useCells);
-      if (norm.gridX > 7 || norm.gridY > 7) return;
-      const isCustom = norm.cells.length < norm.gridX * norm.gridY;
-      callbacks.onCreateShapeAt(
-        norm.minX,
-        norm.minY,
-        norm.gridX,
-        norm.gridY,
-        isCustom ? norm.cells : undefined,
-      );
-      return;
-    }
-
+    const raw = strokeCells.slice();
     cancelDrag();
+
+    // Fill interior holes ONLY when every hole cell is also valid on the active layer (including L2 support!)
+    const filled = fillInteriorHoles(raw);
+    const useCells = isCellsValidForActiveLayer(filled) ? filled : raw;
+    if (!isCellsValidForActiveLayer(useCells)) return;
+
+    const norm = normalizeShapeCells(useCells);
+    if (norm.gridX > 7 || norm.gridY > 7) return;
+    const isCustom = norm.cells.length < norm.gridX * norm.gridY;
+    callbacks.onCreateShapeAt(
+      norm.minX,
+      norm.minY,
+      norm.gridX,
+      norm.gridY,
+      isCustom ? norm.cells : undefined,
+    );
   };
 
   // Base empty cells (row 0 = bottom / South front of drawer)
@@ -459,57 +408,43 @@ export function renderDrawerGrid(
       // Ignore synthetic events without active pointers
     }
 
-    activeMode = e.shiftKey ? 'rect' : drawTool;
-    dragStart = startCell;
-    dragEnd = startCell;
-
-    if (activeMode === 'paint') {
-      strokeCells = [[startCell.x, startCell.y]];
-      strokeSet = new Set([k]);
-      lastPaintCell = startCell;
-    }
+    isDrawing = true;
+    strokeCells = [[startCell.x, startCell.y]];
+    strokeSet = new Set([k]);
+    lastPaintCell = startCell;
     renderStrokePreview();
   });
 
   board.addEventListener('pointermove', (e) => {
-    if (!activeMode || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (!isDrawing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (!lastPaintCell) return;
     const cell = pointerToCell(e.clientX, e.clientY);
+    if (cell.x === lastPaintCell.x && cell.y === lastPaintCell.y) return;
 
-    if (activeMode === 'rect') {
-      if (!dragEnd || dragEnd.x !== cell.x || dragEnd.y !== cell.y) {
-        dragEnd = cell;
-        renderStrokePreview();
+    const steps = orthogonalSteps(lastPaintCell.x, lastPaintCell.y, cell.x, cell.y);
+    let changed = false;
+    for (const [sx, sy] of steps) {
+      const k = cellKey(sx, sy);
+      if (strokeSet.has(k)) {
+        lastPaintCell = { x: sx, y: sy };
+        continue;
       }
-      return;
+      if (canAppendPaintCell(sx, sy)) {
+        strokeCells.push([sx, sy]);
+        strokeSet.add(k);
+        lastPaintCell = { x: sx, y: sy };
+        changed = true;
+      } else {
+        break;
+      }
     }
-
-    if (activeMode === 'paint' && lastPaintCell) {
-      if (cell.x === lastPaintCell.x && cell.y === lastPaintCell.y) return;
-      const steps = orthogonalSteps(lastPaintCell.x, lastPaintCell.y, cell.x, cell.y);
-      let changed = false;
-      for (const [sx, sy] of steps) {
-        const k = cellKey(sx, sy);
-        if (strokeSet.has(k)) {
-          lastPaintCell = { x: sx, y: sy };
-          continue;
-        }
-        if (canAppendPaintCell(sx, sy)) {
-          strokeCells.push([sx, sy]);
-          strokeSet.add(k);
-          lastPaintCell = { x: sx, y: sy };
-          changed = true;
-        } else {
-          break;
-        }
-      }
-      if (changed) {
-        renderStrokePreview();
-      }
+    if (changed) {
+      renderStrokePreview();
     }
   });
 
   board.addEventListener('pointerup', (e) => {
-    if (!activeMode || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (!isDrawing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
     finishDrag();
   });
 

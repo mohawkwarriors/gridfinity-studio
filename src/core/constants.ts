@@ -236,6 +236,7 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
     dividersY: 1,
     floorScoop: false,
     floorScoopFull: true,
+    floorScoopRadius: 12,
     labelShelf: false,
     labelShelfFull: true,
     labelSide: 'auto',

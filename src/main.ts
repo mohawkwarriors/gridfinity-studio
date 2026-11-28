@@ -94,7 +94,7 @@ import {
   renderDrawerGrid,
 } from './ui/drawerGrid';
 import { ICONS } from './ui/icons';
-import { renderSingleShapeGrid, SINGLE_SHAPE_PRESETS } from './ui/singleShapeGrid';
+import { renderSingleShapeGrid } from './ui/singleShapeGrid';
 import { Viewport3D, type FloorGridConfig, type SceneMeshItem } from './viewer/viewport3d';
 
 const STORAGE_KEY = 'gridfinity_bin_studio_v1';
@@ -160,6 +160,7 @@ class GridfinityStudioApp {
 
   // Transient UI state (not persisted)
   private advancedOpen = false;
+  private scoopAdvancedOpen = false;
   private exportMenuOpen = false;
   private settingsMenuOpen = false;
   private shortcutsOpen = false;
@@ -349,6 +350,7 @@ class GridfinityStudioApp {
       bin.dividersY,
       bin.floorScoop ? 1 : 0,
       bin.floorScoopFull ? 1 : 0,
+      bin.floorScoopRadius ?? 12,
       bin.labelShelf ? 1 : 0,
       bin.labelShelfFull ? 1 : 0,
       bin.labelSide ?? 'auto',
@@ -1537,10 +1539,32 @@ class GridfinityStudioApp {
               ${
                 bin.floorScoop
                   ? `
-                <div class="pill-segmented quiet-sub-seg">
-                  <button id="scoop-span-full" type="button" class="${bin.floorScoopFull ? 'active' : ''}">Wall-to-Wall</button>
-                  <button id="scoop-span-inset" type="button" class="${!bin.floorScoopFull ? 'active' : ''}">Tapered</button>
-                </div>
+                <button id="btn-scoop-adv" type="button" class="sub-accordion-trigger ${this.scoopAdvancedOpen ? 'open' : ''}" aria-expanded="${this.scoopAdvancedOpen}">
+                  <span>Scoop options</span>
+                  <span class="sub-accordion-meta">
+                    <span id="scoop-adv-meta">${bin.floorScoopFull ? 'Full' : 'Tapered'} · ${bin.floorScoopRadius ?? 12}mm</span>
+                    <span class="accordion-chevron">${ICONS.chevronDown}</span>
+                  </span>
+                </button>
+                ${
+                  this.scoopAdvancedOpen
+                    ? `
+                  <div class="sub-accordion-body">
+                    <div class="pill-segmented quiet-sub-seg" role="group" aria-label="Scoop span style">
+                      <button id="scoop-span-full" type="button" class="${bin.floorScoopFull ? 'active' : ''}">Wall-to-Wall</button>
+                      <button id="scoop-span-inset" type="button" class="${!bin.floorScoopFull ? 'active' : ''}">Tapered</button>
+                    </div>
+                    <div class="scoop-radius-row">
+                      <div class="scoop-radius-head">
+                        <label for="scoop-radius-slider">Fillet Radius</label>
+                        <span id="scoop-radius-val" class="scoop-radius-val">${bin.floorScoopRadius ?? 12} mm</span>
+                      </div>
+                      <input id="scoop-radius-slider" type="range" class="scoop-radius-slider" min="4" max="18" step="1" value="${bin.floorScoopRadius ?? 12}" aria-label="Floor scoop fillet radius in millimeters" />
+                    </div>
+                  </div>
+                `
+                    : ''
+                }
               `
                   : ''
               }
@@ -1794,7 +1818,14 @@ class GridfinityStudioApp {
         this.mutateActiveBin((b) => (b.dividersY = Math.min(6, b.dividersY + 1)), 'Adjust dividers'),
       );
       card.querySelector<HTMLInputElement>('#toggle-scoop')?.addEventListener('change', (e) => {
-        this.mutateActiveBin((b) => (b.floorScoop = (e.target as HTMLInputElement).checked), 'Toggle floor scoop');
+        const enabled = (e.target as HTMLInputElement).checked;
+        if (!enabled) this.scoopAdvancedOpen = false;
+        this.mutateActiveBin((b) => (b.floorScoop = enabled), 'Toggle floor scoop');
+      });
+      card.querySelector('#btn-scoop-adv')?.addEventListener('click', () => {
+        this.scoopAdvancedOpen = !this.scoopAdvancedOpen;
+        this.renderBinInspectorCard(card);
+        card.querySelector<HTMLElement>('#btn-scoop-adv')?.focus({ preventScroll: true });
       });
       card.querySelector('#scoop-span-full')?.addEventListener('click', () =>
         this.mutateActiveBin((b) => (b.floorScoopFull = true), 'Scoop wall-to-wall'),
@@ -1802,6 +1833,29 @@ class GridfinityStudioApp {
       card.querySelector('#scoop-span-inset')?.addEventListener('click', () =>
         this.mutateActiveBin((b) => (b.floorScoopFull = false), 'Scoop tapered'),
       );
+      const scoopRadiusSlider = card.querySelector<HTMLInputElement>('#scoop-radius-slider');
+      if (scoopRadiusSlider) {
+        let radiusUndoRecorded = false;
+        scoopRadiusSlider.addEventListener('input', () => {
+          const val = Math.max(4, Math.min(18, Math.round(Number(scoopRadiusSlider.value) || 12)));
+          const active = this.getActiveBin();
+          if (active.floorScoopRadius === val) return;
+          if (!radiusUndoRecorded) {
+            this.recordUndo('Adjust scoop radius');
+            radiusUndoRecorded = true;
+          }
+          active.floorScoopRadius = val;
+          const valEl = card.querySelector('#scoop-radius-val');
+          if (valEl) valEl.textContent = `${val} mm`;
+          const metaEl = card.querySelector('#scoop-adv-meta');
+          if (metaEl) metaEl.textContent = `${active.floorScoopFull ? 'Full' : 'Tapered'} · ${val}mm`;
+          this.renderViewport(false, this.getProjectPackResult());
+        });
+        scoopRadiusSlider.addEventListener('change', () => {
+          radiusUndoRecorded = false;
+          this.saveState();
+        });
+      }
       card.querySelector<HTMLInputElement>('#toggle-label')?.addEventListener('change', (e) => {
         this.mutateActiveBin((b) => (b.labelShelf = (e.target as HTMLInputElement).checked), 'Toggle label shelf');
       });
@@ -2029,12 +2083,11 @@ class GridfinityStudioApp {
   }
 
   /**
-   * Single-Bin Right Card: Interactive 7×7 Shape Painter (Paint / Carve / Box + L/T/U/+ presets).
+   * Single-Bin Right Card: Interactive 7×7 Shape Painter (Freeform Paint / Carve).
    */
   private renderRightSingleShapePainter(card: HTMLElement): void {
     const prevScroll = card.scrollTop;
     const bin = this.state.singleBin;
-    const customShape = isCustomShapeBin(bin);
     const cellCount = getBinCells(bin).length;
     const shapeLabel = describeBinShape(bin);
 
@@ -2048,11 +2101,6 @@ class GridfinityStudioApp {
           <div class="header-icon-actions">
             <button id="btn-single-rotate" type="button" class="mini-icon-btn" title="Rotate 90° (R)" aria-label="Rotate bin 90 degrees">${ICONS.rotateCw}</button>
           </div>
-        </div>
-
-        <div class="pill-segmented quiet-sub-seg" style="margin-top:8px;" role="group" aria-label="Single bin shape drawing tool">
-          <button id="btn-single-tool-paint" type="button" class="${this.state.drawTool === 'paint' ? 'active' : ''}">Paint</button>
-          <button id="btn-single-tool-rect" type="button" class="${this.state.drawTool === 'rect' ? 'active' : ''}">Box</button>
         </div>
 
         <div class="shape-axis-cue" aria-hidden="true">
@@ -2078,58 +2126,18 @@ class GridfinityStudioApp {
           <span>Front (−Y · Scoop)</span>
         </div>
 
-        <div class="shape-preset-row" role="group" aria-label="Quick bin shape presets">
-          ${SINGLE_SHAPE_PRESETS.map(
-            (p) => `
-            <button type="button" class="shape-preset-btn" data-single-preset="${p.id}" title="${escapeHtml(p.title)}">${escapeHtml(p.label)}</button>
-          `,
-          ).join('')}
-          <button id="btn-single-fill-rect" type="button" class="shape-preset-btn" ${!customShape ? 'disabled' : ''} title="Expand custom shape to full ${bin.gridX}×${bin.gridY} rectangle">Fill</button>
-        </div>
-
-        <p class="drawer-hint">${
-          this.state.drawTool === 'paint'
-            ? 'Drag to draw L, T, U, or + shapes — or click cells to add &amp; carve.'
-            : 'Drag any box footprint from 1×1 up to 7×7 units.'
-        }</p>
+        <p class="drawer-hint">Drag to draw L, T, U, or + shapes — or click cells to add &amp; carve.</p>
       </div>
     `;
 
     const mount = card.querySelector<HTMLElement>('#single-shape-grid-mount')!;
-    renderSingleShapeGrid(mount, bin, this.state.drawTool, {
+    renderSingleShapeGrid(mount, bin, {
       onApplyShape: (gridX, gridY, cells, actionLabel) =>
         this.applySingleBinShape(gridX, gridY, cells, actionLabel),
       onNotice: (msg) => this.showToast(msg),
     });
 
     card.querySelector('#btn-single-rotate')?.addEventListener('click', () => this.rotateActiveBinCW());
-    card.querySelector('#btn-single-fill-rect')?.addEventListener('click', () => this.convertActiveBinToRect());
-
-    card.querySelector('#btn-single-tool-paint')?.addEventListener('click', () => {
-      if (this.state.drawTool === 'paint') return;
-      this.state.drawTool = 'paint';
-      this.saveState();
-      this.renderUI(false);
-    });
-    card.querySelector('#btn-single-tool-rect')?.addEventListener('click', () => {
-      if (this.state.drawTool === 'rect') return;
-      this.state.drawTool = 'rect';
-      this.saveState();
-      this.renderUI(false);
-    });
-
-    card.querySelectorAll<HTMLButtonElement>('[data-single-preset]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const preset = SINGLE_SHAPE_PRESETS.find((p) => p.id === btn.dataset.singlePreset);
-        if (!preset) return;
-        this.applySingleBinShape(
-          preset.gridX,
-          preset.gridY,
-          preset.cells.map(([cx, cy]): CellCoord => [cx, cy]),
-          `Apply ${preset.label}-shape preset`,
-        );
-      });
-    });
 
     card.scrollTop = prevScroll;
   }
@@ -2438,7 +2446,6 @@ class GridfinityStudioApp {
       this.state.bins,
       this.state.selectedBinId,
       this.state.heightSystem,
-      'paint',
       {
         onSelectBin: (binId) => {
           this.state.selectedBinId = binId;

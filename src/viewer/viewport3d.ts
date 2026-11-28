@@ -128,20 +128,27 @@ const FRAG_SRC = `
     float rim  = max(dot(n, rimDir), 0.0);
     float hemi = 0.5 + 0.5 * n.z;
 
-    // Detect inner cavity walls & floor using object-local Z so Layer 2 bins shade properly
-    // and thin baseplates/spacers (<14 mm) do not get falsely darkened on their top face.
+    // Smooth continuous interior cavity shading (wall -> circular fillet -> floor)
+    // using object-local Z so Layer 2 bins shade properly and thin baseplates (<14 mm) stay bright.
     vec2 rel = vWorldPos.xy - uBoxCenter.xy;
     float localZ = vWorldPos.z - (uBoxCenter.z - uBoxHalf.z);
-    float isTallBin = step(14.0, uBoxHalf.z * 2.0);
-    float inward = dot(normalize(vec2(rel.x, rel.y) + vec2(1e-4)), n.xy);
-    float isInteriorWall = smoothstep(-0.1, -0.7, inward) * step(abs(n.z), 0.65) * isTallBin;
-    float isInteriorFloor = step(0.85, n.z) * step(localZ, 12.0) * isTallBin;
-    float depthRatio = 1.0 - clamp((localZ - 6.0) / max(18.0, uBoxHalf.z * 2.0 - 6.0), 0.0, 1.0);
-    float cavityShadow = mix(1.0, 0.52, clamp(isInteriorWall * (0.35 + 0.65 * depthRatio) + isInteriorFloor * 0.72, 0.0, 0.85));
+    float binH = uBoxHalf.z * 2.0;
+    float isTallBin = step(14.0, binH);
+    float depthRatio = 1.0 - clamp((localZ - 6.0) / max(18.0, binH - 6.0), 0.0, 1.0);
+    float belowRim = 1.0 - smoothstep(binH - 6.0, binH - 1.2, localZ);
+    float aboveBottom = smoothstep(-0.35, 0.05, n.z);
+    float horizLen = length(n.xy);
+    float inwardDir = dot(normalize(rel + vec2(1e-4)), n.xy / max(horizLen, 1e-4));
+    float facingIn = mix(1.0, smoothstep(0.15, -0.45, inwardDir), smoothstep(0.12, 0.45, horizLen));
+    float interiorMask = facingIn * belowRim * aboveBottom * isTallBin;
+    float cavityShadow = mix(1.0, 0.56, interiorMask * (0.30 + 0.52 * depthRatio));
 
-    // Gentle matte-clay satin sheen along top bevels & corners
+    // Gentle matte-clay satin sheen along top bevels, corners & curved interior fillets
     vec3 halfVec = normalize(keyDir + viewDir);
     float spec = pow(max(dot(n, halfVec), 0.0), 22.0) * 0.09;
+    float filletAngle = smoothstep(0.12, 0.55, n.z) * (1.0 - smoothstep(0.75, 0.98, n.z));
+    vec3 sheenDir = normalize(vec3(0.15, 0.45, 0.88));
+    spec += pow(max(dot(n, sheenDir), 0.0), 8.0) * filletAngle * interiorMask * 0.14;
 
     // Subtle ground contact ambient occlusion near local z=0
     float baseAo = mix(0.88, 1.0, clamp(localZ / 18.0, 0.0, 1.0));
@@ -156,7 +163,7 @@ const FRAG_SRC = `
     vec3 lit = base * warmTint * lightSum * baseAo * cavityShadow + vec3(spec) * vec3(1.0, 0.96, 0.92);
 
     // Subtle warm bounce light from studio floor on lower exterior walls
-    float bounce = (1.0 - clamp(vWorldPos.z / 30.0, 0.0, 1.0)) * (1.0 - isInteriorWall) * 0.05;
+    float bounce = (1.0 - clamp(vWorldPos.z / 30.0, 0.0, 1.0)) * (1.0 - interiorMask) * 0.05;
     lit += vec3(0.98, 0.94, 0.88) * bounce;
 
     gl_FragColor = vec4(clamp(lit, 0.0, 1.0), uAlpha);

@@ -244,6 +244,7 @@ describe('Gridfinity Geometry Engine', () => {
       notches: { north: false, south: true, east: true, west: true },
       floorScoop: true,
       floorScoopFull: false,
+      floorScoopRadius: 10,
       labelShelf: true,
       labelShelfFull: false,
     });
@@ -252,8 +253,33 @@ describe('Gridfinity Geometry Engine', () => {
     expect(tapReport.isWatertight).toBe(true);
     expect(tapReport.openEdges).toBe(0);
     expect(tapReport.nonManifoldEdges).toBe(0);
+    expect(tapReport.degenerateTriangles).toBe(0);
     expect(tapReport.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
     expect(tapReport.bounds.sizeY).toBeCloseTo(2 * 42 - 0.5, 2);
+
+    // Configurable circular fillet radii (Small 5mm, Default 12mm, Large 18mm) stay watertight and scale cleanly
+    const compMaxZ = (mesh: ReturnType<typeof generateBinMesh>['mesh'], compName: string) => {
+      const comp = mesh.components!.find((c) => c.name === compName)!;
+      let maxZ = -Infinity;
+      for (let i = comp.indexStart; i < comp.indexStart + comp.indexCount; i++) {
+        const z = mesh.positions[mesh.indices[i] * 3 + 2];
+        if (z > maxZ) maxZ = z;
+      }
+      return maxZ;
+    };
+    const rSmall = generateBinMesh(
+      createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'full', floorScoop: true, floorScoopRadius: 5 }),
+      'trycer',
+    );
+    const rLarge = generateBinMesh(
+      createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'full', floorScoop: true, floorScoopRadius: 18 }),
+      'trycer',
+    );
+    expect(validateMesh(rSmall.mesh).isWatertight).toBe(true);
+    expect(validateMesh(rLarge.mesh).isWatertight).toBe(true);
+    expect(validateMesh(rSmall.mesh).degenerateTriangles).toBe(0);
+    expect(validateMesh(rLarge.mesh).degenerateTriangles).toBe(0);
+    expect(compMaxZ(rLarge.mesh, 'floor_scoop')).toBeGreaterThan(compMaxZ(rSmall.mesh, 'floor_scoop') + 10);
   });
 
   it('disallows side notches on 1x1 bins and 1-unit-wide walls', () => {

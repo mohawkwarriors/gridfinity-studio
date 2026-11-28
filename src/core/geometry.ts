@@ -1221,7 +1221,7 @@ export function generateBinMesh(
     }
   }
 
-  // 2. Front Floor Scoop (-Y wall organic cubic-Bézier finger sweep)
+  // 2. Front Floor Scoop (-Y wall clean circular quarter-fillet)
   const rInner = Math.max(0.5, R_OUT - wallT); // 2.15 mm inner corner fillet radius
   const wallEmbed = 0.22; // Safely embedded inside 1.6 mm wall (1.38 mm from outer surface)
   const rEmbed = rInner + wallEmbed;
@@ -1237,29 +1237,28 @@ export function generateBinMesh(
     return out;
   };
 
-  if (bin.floorScoop && bodyHeight - GF.FLOOR_Z > 8) {
+  if (bin.floorScoop && bodyHeight - GF.FLOOR_Z > 5.5) {
     const southRuns = straightRunsInfo.filter((s) => s.wall === 'south');
     const fullSpan = bin.floorScoopFull !== false;
     const availH = bodyHeight - GF.FLOOR_Z;
-    const baseDepth = Math.min(
-      14.5,
-      (GF.PITCH - GF.CLEARANCE_XY - 2 * wallT) * 0.42,
-      availH * 0.56,
-    );
+    const requestedR =
+      typeof bin.floorScoopRadius === 'number' && Number.isFinite(bin.floorScoopRadius)
+        ? Math.max(4, Math.min(18, bin.floorScoopRadius))
+        : 12;
+    const maxByDepth = Math.min(18, (GF.PITCH - GF.CLEARANCE_XY - 2 * wallT) * 0.47);
 
     southRuns.forEach((seg, sIdx) => {
       if (seg.endCoord - seg.startCoord < 6.0) return;
       const wallInnerY = -seg.fixedCoord + wallT;
 
-      // Respect any South wall finger notch so the scoop never protrudes above the notched rim
-      let maxHeightByNotch = availH * 0.50;
+      // Respect bin height and any South wall finger notch so the fillet never reaches the rim
+      let maxRByHeight = Math.max(3.2, availH - 1.6);
       if (bin.notches.south) {
         const midRim = rimHeightOnWall('south', (seg.startCoord + seg.endCoord) / 2);
-        maxHeightByNotch = Math.min(maxHeightByNotch, Math.max(3.5, midRim - GF.FLOOR_Z - 1.6));
+        maxRByHeight = Math.min(maxRByHeight, Math.max(3.0, midRim - GF.FLOOR_Z - 2.0));
       }
-      const scoopH = Math.min(13.5, baseDepth * 0.94, maxHeightByNotch);
-      if (scoopH < 3.2) return;
-      const scoopD = Math.min(baseDepth, Math.max(6.5, scoopH * 1.15));
+      const scoopR = Math.min(requestedR, maxByDepth, maxRByHeight);
+      if (scoopR < 3.0) return;
 
       const touchLeft = fullSpan && seg.leftConvex;
       const touchRight = fullSpan && seg.rightConvex;
@@ -1269,9 +1268,9 @@ export function generateBinMesh(
       const span = xHi - xLo;
       if (span < 6.0) return;
 
-      // Build X sample stations: smooth quarter-circle clustering in corners or organic cosine shoulders
+      // Build X sample stations: smooth quarter-circle clustering in corners or cosine-tapered shoulders
       const rawX: number[] = [];
-      const cornerSegs = 6;
+      const cornerSegs = 8;
       const shoulderLen = Math.min(8.5, span * 0.26);
       const shoulderSegs = 8;
 
@@ -1298,7 +1297,7 @@ export function generateBinMesh(
       }
 
       const xs = dedupeSortedX(rawX);
-      const curveSegs = 16;
+      const curveSegs = 20;
       const zBot = GF.FLOOR_Z - embed;
 
       const slices = xs.map((x) => {
@@ -1311,39 +1310,47 @@ export function generateBinMesh(
           const dx = Math.min(rEmbed, x - seg.endCoord);
           yBack = wallInnerY + rInner - Math.sqrt(Math.max(0, rEmbed * rEmbed - dx * dx));
         }
-        const yWallCurve = Math.max(wallInnerY, yBack + wallEmbed);
 
-        // Smooth cosine-bell shoulder taper on non-wall-touching ends so tips melt flush into the floor
+        // Smooth cosine-bell radius taper on non-wall-touching ends so tips melt flush into the floor
         let scale = 1.0;
         if (!touchLeft && x < xLo + shoulderLen) {
           const u = Math.max(0, Math.min(1, (x - xLo) / shoulderLen));
-          scale = Math.min(scale, 0.03 + 0.97 * (0.5 - 0.5 * Math.cos(Math.PI * u)));
+          scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * u)));
         }
         if (!touchRight && x > xHi - shoulderLen) {
           const u = Math.max(0, Math.min(1, (xHi - x) / shoulderLen));
-          scale = Math.min(scale, 0.03 + 0.97 * (0.5 - 0.5 * Math.cos(Math.PI * u)));
+          scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * u)));
         }
 
-        const localH = Math.max(0.35, scoopH * scale);
-        const yFront = Math.max(yWallCurve + 0.5, wallInnerY + scoopD * (0.04 + 0.96 * scale));
-        const localD = yFront - yWallCurve;
-        const zTop = GF.FLOOR_Z + localH;
+        const localR = Math.max(0.45, scoopR * scale);
+        const yCenter = Math.max(yBack + 0.5, wallInnerY + localR);
+        const zCenter = GF.FLOOR_Z + localR;
 
-        // Silky cubic Bézier organic finger-sweep (horizontally tangent to floor -> vertically tangent to front wall)
-        const p0: [number, number] = [yFront, GF.FLOOR_Z];
-        const p1: [number, number] = [yFront - localD * 0.62, GF.FLOOR_Z];
-        const p2: [number, number] = [yWallCurve, GF.FLOOR_Z + localH * 0.36];
-        const p3: [number, number] = [yWallCurve, zTop];
+        // Gentle ~11° buried tangent runouts tuck the 90° solid closure strictly below the floor
+        // and inside the front wall so zero sharp seam lines appear on the visible interior.
+        const runoutLen = Math.min(0.40, localR * 0.15);
+        const runoutDip = Math.min(0.08, localR * 0.04, embed * 0.35);
+        const yFrontRunout = yCenter + runoutLen;
+        const zFloorRunout = GF.FLOOR_Z - runoutDip;
+        const zTopRunout = zCenter + runoutLen;
 
+        // Closed CCW YZ profile (viewed from +X), strictly star-shaped from vertex 0 [yBack, zBot]
         const profileYZ: Array<[number, number]> = [
           [yBack, zBot],
-          [yFront, zBot],
-          p0,
+          [yFrontRunout, zBot],
+          [yFrontRunout, zFloorRunout],
         ];
-        for (let k = 1; k <= curveSegs; k++) {
-          profileYZ.push(evalCubicBezier2D(p0, p1, p2, p3, k / curveSegs));
+        let lastPy = yCenter;
+        for (let k = 0; k <= curveSegs; k++) {
+          const theta = (Math.PI / 2) * (k / curveSegs);
+          const py = Math.max(yBack + 0.02, yCenter - localR * Math.sin(theta));
+          const pz = zCenter - localR * Math.cos(theta);
+          profileYZ.push([py, pz]);
+          lastPy = py;
         }
-        profileYZ.push([yBack, zTop]);
+        const yWallRunout = Math.max(yBack + 0.01, lastPy - runoutDip);
+        profileYZ.push([yWallRunout, zTopRunout]);
+        profileYZ.push([yBack, zTopRunout]);
 
         return { x, profileYZ };
       });

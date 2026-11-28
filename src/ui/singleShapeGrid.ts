@@ -9,75 +9,9 @@ import {
   normalizeShapeCells,
   pickLabelAnchorCell,
 } from '../core/shapeUtils';
-import type { BinConfig, CellCoord, DrawerDrawTool } from '../core/types';
+import type { BinConfig, CellCoord } from '../core/types';
 
 export const SINGLE_SHAPE_GRID_SIZE = 7;
-
-export interface SingleShapePreset {
-  id: 'L' | 'T' | 'U' | 'plus';
-  label: string;
-  title: string;
-  gridX: number;
-  gridY: number;
-  cells: CellCoord[];
-}
-
-export const SINGLE_SHAPE_PRESETS: SingleShapePreset[] = [
-  {
-    id: 'L',
-    label: 'L',
-    title: 'L-shape (3×2)',
-    gridX: 3,
-    gridY: 2,
-    cells: [
-      [0, 0],
-      [1, 0],
-      [2, 0],
-      [0, 1],
-    ],
-  },
-  {
-    id: 'T',
-    label: 'T',
-    title: 'T-shape (3×2)',
-    gridX: 3,
-    gridY: 2,
-    cells: [
-      [1, 0],
-      [0, 1],
-      [1, 1],
-      [2, 1],
-    ],
-  },
-  {
-    id: 'U',
-    label: 'U',
-    title: 'U-shape (3×2)',
-    gridX: 3,
-    gridY: 2,
-    cells: [
-      [0, 0],
-      [1, 0],
-      [2, 0],
-      [0, 1],
-      [2, 1],
-    ],
-  },
-  {
-    id: 'plus',
-    label: '+',
-    title: 'Plus shape (3×3)',
-    gridX: 3,
-    gridY: 3,
-    cells: [
-      [1, 0],
-      [0, 1],
-      [1, 1],
-      [2, 1],
-      [1, 2],
-    ],
-  },
-];
 
 export type SingleCellToggleResult =
   | {
@@ -193,14 +127,12 @@ export interface SingleShapeGridCallbacks {
 
 /**
  * Renders an interactive 7×7 Gridfinity shape canvas for Single-Bin mode supporting:
- * - Click-and-drag freeform polyomino painting (L, T, U, Z, +) in `paint` mode
- * - Single-click cell adding & carving in `paint` mode
- * - Click-and-drag rectangular box sizing (1×1..7×7) in `rect` mode
+ * - Click-and-drag freeform polyomino painting (L, T, U, Z, +)
+ * - Single-click cell adding & carving
  */
 export function renderSingleShapeGrid(
   container: HTMLElement,
   bin: BinConfig,
-  drawTool: DrawerDrawTool,
   callbacks: SingleShapeGridCallbacks,
 ): void {
   container.innerHTML = '';
@@ -220,10 +152,9 @@ export function renderSingleShapeGrid(
   const occupiedSet = new Set(absCells.map(([x, y]) => cellKey(x, y)));
   const effNotches = clampNotchesForBin(bin, bin.notches);
 
-  let activeMode: DrawerDrawTool | null = null;
+  let isDrawing = false;
   let activePointerId: number | null = null;
   let dragStart: { x: number; y: number } | null = null;
-  let dragEnd: { x: number; y: number } | null = null;
   let strokeCells: CellCoord[] = [];
   let strokeSet = new Set<string>();
   let lastPaintCell: { x: number; y: number } | null = null;
@@ -250,65 +181,45 @@ export function renderSingleShapeGrid(
 
   const renderStrokePreview = () => {
     clearPreviewNodes();
-    if (!activeMode) return;
+    if (!isDrawing || strokeCells.length <= 1) return;
 
-    if (activeMode === 'rect' && dragStart && dragEnd) {
-      board.classList.add('drawing-active');
-      const x0 = Math.min(dragStart.x, dragEnd.x);
-      const y0 = Math.min(dragStart.y, dragEnd.y);
-      const w = Math.abs(dragEnd.x - dragStart.x) + 1;
-      const h = Math.abs(dragEnd.y - dragStart.y) + 1;
+    board.classList.add('drawing-active');
+    const filled = fillInteriorHoles(strokeCells);
+    const filledSet = new Set(filled.map(([x, y]) => cellKey(x, y)));
+    const norm = normalizeShapeCells(filled);
+    const isCustom = norm.cells.length < norm.gridX * norm.gridY;
+    const previewLabel = describeBinShape({
+      gridX: norm.gridX,
+      gridY: norm.gridY,
+      cells: isCustom ? norm.cells : undefined,
+    });
+    const anchorLocal = pickLabelAnchorCell(norm.cells);
+    const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
 
-      const previewEl = document.createElement('div');
-      previewEl.className = 'drawer-drag-preview';
-      previewEl.style.gridColumn = `${x0 + 1} / span ${w}`;
-      previewEl.style.gridRow = `${size - (y0 + h) + 1} / span ${h}`;
-      previewEl.textContent = `${w}×${h}`;
-      board.appendChild(previewEl);
-      previewNodes.push(previewEl);
-      return;
-    }
-
-    if (activeMode === 'paint' && strokeCells.length > 1) {
-      board.classList.add('drawing-active');
-      const filled = fillInteriorHoles(strokeCells);
-      const filledSet = new Set(filled.map(([x, y]) => cellKey(x, y)));
-      const norm = normalizeShapeCells(filled);
-      const isCustom = norm.cells.length < norm.gridX * norm.gridY;
-      const previewLabel = describeBinShape({
-        gridX: norm.gridX,
-        gridY: norm.gridY,
-        cells: isCustom ? norm.cells : undefined,
-      });
-      const anchorLocal = pickLabelAnchorCell(norm.cells);
-      const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
-
-      for (const [cx, cy] of filled) {
-        const el = document.createElement('div');
-        el.className = 'drawer-drag-cell';
-        if (filledSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
-        if (filledSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
-        if (filledSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
-        if (filledSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
-        el.style.gridColumn = String(cx + 1);
-        el.style.gridRow = String(size - cy);
-        if (cellKey(cx, cy) === anchorAbsKey) {
-          const span = document.createElement('span');
-          span.className = 'drag-cell-tag';
-          span.textContent = previewLabel;
-          el.appendChild(span);
-        }
-        board.appendChild(el);
-        previewNodes.push(el);
+    for (const [cx, cy] of filled) {
+      const el = document.createElement('div');
+      el.className = 'drawer-drag-cell';
+      if (filledSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
+      if (filledSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
+      if (filledSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
+      if (filledSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
+      el.style.gridColumn = String(cx + 1);
+      el.style.gridRow = String(size - cy);
+      if (cellKey(cx, cy) === anchorAbsKey) {
+        const span = document.createElement('span');
+        span.className = 'drag-cell-tag';
+        span.textContent = previewLabel;
+        el.appendChild(span);
       }
+      board.appendChild(el);
+      previewNodes.push(el);
     }
   };
 
   const cancelDrag = () => {
-    activeMode = null;
+    isDrawing = false;
     activePointerId = null;
     dragStart = null;
-    dragEnd = null;
     strokeCells = [];
     strokeSet.clear();
     lastPaintCell = null;
@@ -316,48 +227,38 @@ export function renderSingleShapeGrid(
   };
 
   const finishDrag = () => {
-    const mode = activeMode;
+    const drawing = isDrawing;
     const start = dragStart;
-    const end = dragEnd;
     const painted = strokeCells.slice();
     cancelDrag();
 
-    if (!mode || !start) return;
+    if (!drawing || !start) return;
 
-    if (mode === 'rect' && end) {
-      const w = Math.max(1, Math.min(7, Math.abs(end.x - start.x) + 1));
-      const h = Math.max(1, Math.min(7, Math.abs(end.y - start.y) + 1));
-      callbacks.onApplyShape(w, h, undefined, `Draw ${w}×${h} box`);
+    // Single click (no multi-cell drag): add adjacent cell or carve occupied cell
+    if (painted.length <= 1) {
+      const res = toggleSingleShapeCell(bin, start.x, start.y, size);
+      if (res.ok) {
+        callbacks.onApplyShape(
+          res.gridX,
+          res.gridY,
+          res.cells,
+          res.action === 'added' ? 'Extend bin shape' : 'Carve bin shape',
+        );
+      } else {
+        callbacks.onNotice?.(res.reason);
+      }
       return;
     }
 
-    if (mode === 'paint') {
-      // Single click (no multi-cell drag): add adjacent cell or carve occupied cell
-      if (painted.length <= 1) {
-        const res = toggleSingleShapeCell(bin, start.x, start.y, size);
-        if (res.ok) {
-          callbacks.onApplyShape(
-            res.gridX,
-            res.gridY,
-            res.cells,
-            res.action === 'added' ? 'Extend bin shape' : 'Carve bin shape',
-          );
-        } else {
-          callbacks.onNotice?.(res.reason);
-        }
-        return;
-      }
-
-      const filled = fillInteriorHoles(painted);
-      const norm = normalizeShapeCells(filled);
-      const isCustom = norm.cells.length < norm.gridX * norm.gridY;
-      callbacks.onApplyShape(
-        norm.gridX,
-        norm.gridY,
-        isCustom ? norm.cells : undefined,
-        `Draw ${describeBinShape({ gridX: norm.gridX, gridY: norm.gridY, cells: isCustom ? norm.cells : undefined })}`,
-      );
-    }
+    const filled = fillInteriorHoles(painted);
+    const norm = normalizeShapeCells(filled);
+    const isCustom = norm.cells.length < norm.gridX * norm.gridY;
+    callbacks.onApplyShape(
+      norm.gridX,
+      norm.gridY,
+      isCustom ? norm.cells : undefined,
+      `Draw ${describeBinShape({ gridX: norm.gridX, gridY: norm.gridY, cells: isCustom ? norm.cells : undefined })}`,
+    );
   };
 
   // Background 7×7 grid cells
@@ -416,10 +317,9 @@ export function renderSingleShapeGrid(
     if (e.button !== 0) return;
     e.preventDefault();
     const cell = pointerToCell(e.clientX, e.clientY);
-    activeMode = drawTool;
+    isDrawing = true;
     activePointerId = e.pointerId;
     dragStart = cell;
-    dragEnd = cell;
     strokeCells = [[cell.x, cell.y]];
     strokeSet = new Set([cellKey(cell.x, cell.y)]);
     lastPaintCell = cell;
@@ -432,39 +332,30 @@ export function renderSingleShapeGrid(
   });
 
   board.addEventListener('pointermove', (e) => {
-    if (!activeMode || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (!isDrawing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (!lastPaintCell) return;
     const cell = pointerToCell(e.clientX, e.clientY);
+    if (cell.x === lastPaintCell.x && cell.y === lastPaintCell.y) return;
 
-    if (activeMode === 'rect') {
-      if (!dragEnd || dragEnd.x !== cell.x || dragEnd.y !== cell.y) {
-        dragEnd = cell;
-        renderStrokePreview();
+    const steps = orthogonalSteps(lastPaintCell.x, lastPaintCell.y, cell.x, cell.y);
+    let changed = false;
+    for (const [sx, sy] of steps) {
+      if (sx < 0 || sy < 0 || sx >= size || sy >= size) break;
+      const k = cellKey(sx, sy);
+      if (!strokeSet.has(k)) {
+        strokeCells.push([sx, sy]);
+        strokeSet.add(k);
+        changed = true;
       }
-      return;
+      lastPaintCell = { x: sx, y: sy };
     }
-
-    if (activeMode === 'paint' && lastPaintCell) {
-      if (cell.x === lastPaintCell.x && cell.y === lastPaintCell.y) return;
-      const steps = orthogonalSteps(lastPaintCell.x, lastPaintCell.y, cell.x, cell.y);
-      let changed = false;
-      for (const [sx, sy] of steps) {
-        if (sx < 0 || sy < 0 || sx >= size || sy >= size) break;
-        const k = cellKey(sx, sy);
-        if (!strokeSet.has(k)) {
-          strokeCells.push([sx, sy]);
-          strokeSet.add(k);
-          changed = true;
-        }
-        lastPaintCell = { x: sx, y: sy };
-      }
-      if (changed) {
-        renderStrokePreview();
-      }
+    if (changed) {
+      renderStrokePreview();
     }
   });
 
   board.addEventListener('pointerup', (e) => {
-    if (!activeMode || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (!isDrawing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
     finishDrag();
   });
 
