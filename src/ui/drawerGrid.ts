@@ -10,7 +10,7 @@ import {
   isBinInsideDrawer,
   isCustomShapeBin,
   normalizeShapeCells,
-  pickLabelAnchorCell,
+  pickLabelInscribedRect,
 } from '../core/shapeUtils';
 import type { BinConfig, CellCoord, DrawerLayer, HeightSystem } from '../core/types';
 
@@ -254,8 +254,7 @@ export function renderDrawerGrid(
       gridY: norm.gridY,
       cells: isCustom ? norm.cells : undefined,
     });
-    const anchorLocal = pickLabelAnchorCell(norm.cells);
-    const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
+    const previewRect = pickLabelInscribedRect(norm.cells);
 
     for (const [cx, cy] of previewCells) {
       const el = document.createElement('div');
@@ -266,15 +265,20 @@ export function renderDrawerGrid(
       if (previewSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
       el.style.gridColumn = String(cx + 1);
       el.style.gridRow = String(rows - cy);
-      if (cellKey(cx, cy) === anchorAbsKey) {
-        const span = document.createElement('span');
-        span.className = 'drag-cell-tag';
-        span.textContent = previewLabel;
-        el.appendChild(span);
-      }
       board.appendChild(el);
       previewNodes.push(el);
     }
+
+    const previewOverlay = document.createElement('div');
+    previewOverlay.className = 'shape-label-overlay is-preview';
+    previewOverlay.style.gridColumn = `${norm.minX + previewRect.x + 1} / span ${previewRect.w}`;
+    previewOverlay.style.gridRow = `${rows - (norm.minY + previewRect.y + previewRect.h) + 1} / span ${previewRect.h}`;
+    const span = document.createElement('span');
+    span.className = 'drag-cell-tag';
+    span.textContent = previewLabel;
+    previewOverlay.appendChild(span);
+    board.appendChild(previewOverlay);
+    previewNodes.push(previewOverlay);
   };
 
   const canAppendPaintCell = (x: number, y: number): boolean => {
@@ -511,8 +515,7 @@ export function renderDrawerGrid(
     } else {
       const localCells = getBinCells(bin);
       const localSet = new Set(localCells.map(([cx, cy]) => cellKey(cx, cy)));
-      const anchor = pickLabelAnchorCell(localCells);
-      const anchorKey = cellKey(anchor[0], anchor[1]);
+      const labelRect = pickLabelInscribedRect(localCells);
       const shapeTag = compactShapeTag(bin);
       const groupButtons: HTMLButtonElement[] = [];
 
@@ -549,16 +552,7 @@ export function renderDrawerGrid(
           longW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
         ].join('');
 
-        const isAnchor = cellKey(cx, cy) === anchorKey;
-        piece.innerHTML = `
-          ${notchHtml}
-          ${isAnchor && hasUpperOverlay ? '<span class="tile-l2-pip" title="Has Layer 2 tray stacked above">L2</span>' : ''}
-          ${
-            isAnchor
-              ? `${safeLabelHtml}<span class="tile-size">${shapeTag}</span><span class="tile-meta">${hTag}${bin.quantity > 1 ? ` ×${bin.quantity}` : ''}</span>`
-              : ''
-          }
-        `;
+        piece.innerHTML = notchHtml;
 
         piece.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -574,6 +568,18 @@ export function renderDrawerGrid(
         groupButtons.push(piece);
         board.appendChild(piece);
       }
+
+      const labelOverlay = document.createElement('div');
+      labelOverlay.className = 'shape-label-overlay';
+      labelOverlay.style.gridColumn = `${dx + labelRect.x + 1} / span ${labelRect.w}`;
+      labelOverlay.style.gridRow = `${rows - (dy + labelRect.y + labelRect.h) + 1} / span ${labelRect.h}`;
+      labelOverlay.innerHTML = `
+        ${hasUpperOverlay ? '<span class="tile-l2-pip" title="Has Layer 2 tray stacked above">L2</span>' : ''}
+        ${safeLabelHtml}
+        <span class="tile-size">${shapeTag}</span>
+        <span class="tile-meta">${hTag}${bin.quantity > 1 ? ` ×${bin.quantity}` : ''}</span>
+      `;
+      board.appendChild(labelOverlay);
     }
   }
 

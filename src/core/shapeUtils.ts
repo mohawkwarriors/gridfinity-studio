@@ -413,6 +413,67 @@ export function pickLabelAnchorCell(cells: CellCoord[]): CellCoord {
 }
 
 /**
+ * Finds the largest axis-aligned rectangle strictly contained within `cells` for centering
+ * 2D shape labels cleanly inside both rectangular bins (returns full bounding rect) and
+ * custom polyominoes (L/T/U/+ shapes — never lands in empty concave pockets).
+ */
+export function pickLabelInscribedRect(
+  cells: CellCoord[],
+): { x: number; y: number; w: number; h: number } {
+  if (cells.length === 0) return { x: 0, y: 0, w: 1, h: 1 };
+  const set = new Set(cells.map(([x, y]) => cellKey(x, y)));
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  for (const [x, y] of cells) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    sumX += x + 0.5;
+    sumY += y + 0.5;
+  }
+  const cx = sumX / cells.length;
+  const cy = sumY / cells.length;
+
+  let best = { x: cells[0][0], y: cells[0][1], w: 1, h: 1 };
+  let bestArea = 0;
+  let bestDist = Infinity;
+
+  for (let y0 = minY; y0 <= maxY; y0++) {
+    for (let x0 = minX; x0 <= maxX; x0++) {
+      if (!set.has(cellKey(x0, y0))) continue;
+      let maxW = maxX - x0 + 1;
+      for (let y1 = y0; y1 <= maxY; y1++) {
+        let rowW = 0;
+        while (rowW < maxW && set.has(cellKey(x0 + rowW, y1))) {
+          rowW++;
+        }
+        if (rowW === 0) break;
+        maxW = rowW;
+        const h = y1 - y0 + 1;
+        const w = maxW;
+        const area = w * h;
+        const dist = Math.hypot(x0 + w / 2 - cx, y0 + h / 2 - cy);
+        const better =
+          area > bestArea ||
+          (area === bestArea && w > best.w) ||
+          (area === bestArea && w === best.w && dist < bestDist - 1e-6);
+        if (better) {
+          best = { x: x0, y: y0, w, h };
+          bestArea = area;
+          bestDist = dist;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
  * Determines which walls of a bin have at least one continuous exterior straight run
  * of 2 or more Gridfinity units (required for uniform side notches; 1×1 bins return all false).
  */

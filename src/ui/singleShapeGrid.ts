@@ -7,7 +7,7 @@ import {
   getBinCells,
   isConnected4,
   normalizeShapeCells,
-  pickLabelAnchorCell,
+  pickLabelInscribedRect,
 } from '../core/shapeUtils';
 import type { BinConfig, CellCoord } from '../core/types';
 
@@ -193,8 +193,7 @@ export function renderSingleShapeGrid(
       gridY: norm.gridY,
       cells: isCustom ? norm.cells : undefined,
     });
-    const anchorLocal = pickLabelAnchorCell(norm.cells);
-    const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
+    const previewRect = pickLabelInscribedRect(norm.cells);
 
     for (const [cx, cy] of filled) {
       const el = document.createElement('div');
@@ -205,15 +204,20 @@ export function renderSingleShapeGrid(
       if (filledSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
       el.style.gridColumn = String(cx + 1);
       el.style.gridRow = String(size - cy);
-      if (cellKey(cx, cy) === anchorAbsKey) {
-        const span = document.createElement('span');
-        span.className = 'drag-cell-tag';
-        span.textContent = previewLabel;
-        el.appendChild(span);
-      }
       board.appendChild(el);
       previewNodes.push(el);
     }
+
+    const previewOverlay = document.createElement('div');
+    previewOverlay.className = 'shape-label-overlay is-preview';
+    previewOverlay.style.gridColumn = `${norm.minX + previewRect.x + 1} / span ${previewRect.w}`;
+    previewOverlay.style.gridRow = `${size - (norm.minY + previewRect.y + previewRect.h) + 1} / span ${previewRect.h}`;
+    const span = document.createElement('span');
+    span.className = 'drag-cell-tag';
+    span.textContent = previewLabel;
+    previewOverlay.appendChild(span);
+    board.appendChild(previewOverlay);
+    previewNodes.push(previewOverlay);
   };
 
   const cancelDrag = () => {
@@ -276,8 +280,7 @@ export function renderSingleShapeGrid(
   }
 
   // Render active single bin cells seamlessly joined
-  const anchorLocal = pickLabelAnchorCell(localCells);
-  const anchorAbsKey = cellKey(ox + anchorLocal[0], oy + anchorLocal[1]);
+  const labelRect = pickLabelInscribedRect(localCells);
   const shapeTag = compactShapeTag(bin);
 
   for (const [ax, ay] of absCells) {
@@ -310,13 +313,16 @@ export function renderSingleShapeGrid(
       longW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
     ].join('');
 
-    const isAnchor = cellKey(ax, ay) === anchorAbsKey;
-    piece.innerHTML = `
-      ${notchHtml}
-      ${isAnchor ? `<span class="tile-size">${shapeTag}</span>` : ''}
-    `;
+    piece.innerHTML = notchHtml;
     board.appendChild(piece);
   }
+
+  const labelOverlay = document.createElement('div');
+  labelOverlay.className = 'shape-label-overlay';
+  labelOverlay.style.gridColumn = `${ox + labelRect.x + 1} / span ${labelRect.w}`;
+  labelOverlay.style.gridRow = `${size - (oy + labelRect.y + labelRect.h) + 1} / span ${labelRect.h}`;
+  labelOverlay.innerHTML = `<span class="tile-size">${shapeTag}</span>`;
+  board.appendChild(labelOverlay);
 
   board.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;

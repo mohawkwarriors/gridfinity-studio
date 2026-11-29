@@ -956,6 +956,26 @@ input:focus-visible,
   margin-left: calc(var(--grid-gap) / -2 - 1px);
 }
 
+.shape-label-overlay {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: #ffffff;
+  pointer-events: none;
+  padding: 2px;
+  min-width: 0;
+  min-height: 0;
+  z-index: 4;
+  transition: opacity 0.12s ease;
+}
+
+.shape-label-overlay.is-preview {
+  z-index: 6;
+}
+
 .tile-size {
   font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   font-weight: 700;
@@ -2234,7 +2254,8 @@ input:focus-visible,
   transition: opacity 0.12s ease;
 }
 
-.single-shape-board.drawing-active .single-shape-piece {
+.single-shape-board.drawing-active .single-shape-piece,
+.single-shape-board.drawing-active .shape-label-overlay:not(.is-preview) {
   opacity: 0.28;
 }
 
