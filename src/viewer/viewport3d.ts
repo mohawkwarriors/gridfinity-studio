@@ -34,7 +34,6 @@ const IDENTITY_MAT4 = new Float32Array([
   0, 0, 0, 1,
 ]);
 
-const COL_GRID = new Float32Array([0.56, 0.49, 0.41, 0.16]);
 const COL_BORDER = new Float32Array([0.72, 0.34, 0.18, 0.52]);
 const COL_MARGIN = new Float32Array([0.72, 0.34, 0.18, 0.24]);
 const COL_EDGE_SELECTED = new Float32Array([0.78, 0.32, 0.16, 0.65]);
@@ -606,14 +605,10 @@ export class Viewport3D {
   private uploaded: UploadedItem[] = [];
   private rawItems: SceneMeshItem[] = [];
   private lastFloor: FloorGridConfig | null = null;
-  private gridBuf: WebGLBuffer | null = null;
-  private gridVertCount = 0;
   private borderBuf: WebGLBuffer | null = null;
   private borderVertCount = 0;
   private marginBuf: WebGLBuffer | null = null;
   private marginVertCount = 0;
-  private gridFadeCenter: [number, number] = [0, 0];
-  private gridFadeRadius = 0;
 
   private yaw = -0.72;
   private pitch = 0.56;
@@ -756,7 +751,6 @@ export class Viewport3D {
         e.preventDefault();
         this.uploaded = [];
         this.bgQuadBuf = null;
-        this.gridBuf = null;
         this.borderBuf = null;
         this.marginBuf = null;
       },
@@ -1427,35 +1421,16 @@ export class Viewport3D {
     const gl = this.gl;
     if (!gl) return;
 
-    if (this.gridBuf) gl.deleteBuffer(this.gridBuf);
     if (this.borderBuf) gl.deleteBuffer(this.borderBuf);
     if (this.marginBuf) gl.deleteBuffer(this.marginBuf);
 
-    // For Single Bin studio mode, extend the fine studio grid seamlessly across the floor and fade radially
     const isStudioSweep = floor.mode === 'gridfinity';
-    const w = isStudioSweep ? Math.max(floor.widthMm, 420) : floor.widthMm;
-    const d = isStudioSweep ? Math.max(floor.depthMm, 420) : floor.depthMm;
+    const w = floor.widthMm;
+    const d = floor.depthMm;
     const x0 = floor.centerOrigin ? -w / 2 : 0;
     const x1 = floor.centerOrigin ? w / 2 : w;
     const y0 = floor.centerOrigin ? -d / 2 : 0;
     const y1 = floor.centerOrigin ? d / 2 : d;
-    const z = -0.04;
-
-    this.gridFadeCenter = [(x0 + x1) / 2, (y0 + y1) / 2];
-    this.gridFadeRadius = isStudioSweep ? Math.min(w, d) * 0.48 : 0;
-
-    const lines: number[] = [];
-    for (let x = x0; x <= x1 + 0.01; x += floor.stepMm) {
-      lines.push(x, y0, z, x, y1, z);
-    }
-    for (let y = y0; y <= y1 + 0.01; y += floor.stepMm) {
-      lines.push(x0, y, z, x1, y, z);
-    }
-
-    this.gridBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.STATIC_DRAW);
-    this.gridVertCount = lines.length / 3;
 
     // Show crisp perimeter border only on Drawer and Print Bed modes (no box frame in Single Bin studio!)
     if (!isStudioSweep) {
@@ -1578,37 +1553,29 @@ export class Viewport3D {
 
     const { mvp, eye } = this.getCameraMatrices();
 
-    // 1. Draw subtle warm taupe floor grid & optional bed border (depthMask stays false — always behind solid meshes)
+    // 1. Draw optional drawer/print-bed perimeter border (depthMask stays false — always behind solid meshes)
     const ll = this.lineLocs;
-    gl.useProgram(this.lineProg);
-    gl.uniformMatrix4fv(ll.uMvp, false, mvp);
-    gl.enableVertexAttribArray(ll.aPos);
+    if ((this.borderBuf && this.borderVertCount > 0) || (this.marginBuf && this.marginVertCount > 0)) {
+      gl.useProgram(this.lineProg);
+      gl.uniformMatrix4fv(ll.uMvp, false, mvp);
+      gl.uniform1f(ll.uFadeRadius, 0.0);
+      gl.enableVertexAttribArray(ll.aPos);
 
-    if (this.gridBuf && this.gridVertCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
-      gl.vertexAttribPointer(ll.aPos, 3, gl.FLOAT, false, 0, 0);
-      gl.uniform2fv(ll.uFadeCenter, this.gridFadeCenter);
-      gl.uniform1f(ll.uFadeRadius, this.gridFadeRadius);
-      gl.uniform4fv(ll.uLineColor, COL_GRID);
-      gl.drawArrays(gl.LINES, 0, this.gridVertCount);
+      if (this.borderBuf && this.borderVertCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.borderBuf);
+        gl.vertexAttribPointer(ll.aPos, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform4fv(ll.uLineColor, COL_BORDER);
+        gl.drawArrays(gl.LINES, 0, this.borderVertCount);
+      }
+
+      if (this.marginBuf && this.marginVertCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.marginBuf);
+        gl.vertexAttribPointer(ll.aPos, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform4fv(ll.uLineColor, COL_MARGIN);
+        gl.drawArrays(gl.LINES, 0, this.marginVertCount);
+      }
+      gl.disableVertexAttribArray(ll.aPos);
     }
-
-    gl.uniform1f(ll.uFadeRadius, 0.0);
-
-    if (this.borderBuf && this.borderVertCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.borderBuf);
-      gl.vertexAttribPointer(ll.aPos, 3, gl.FLOAT, false, 0, 0);
-      gl.uniform4fv(ll.uLineColor, COL_BORDER);
-      gl.drawArrays(gl.LINES, 0, this.borderVertCount);
-    }
-
-    if (this.marginBuf && this.marginVertCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.marginBuf);
-      gl.vertexAttribPointer(ll.aPos, 3, gl.FLOAT, false, 0, 0);
-      gl.uniform4fv(ll.uLineColor, COL_MARGIN);
-      gl.drawArrays(gl.LINES, 0, this.marginVertCount);
-    }
-    gl.disableVertexAttribArray(ll.aPos);
 
     // 2. Draw soft studio contact shadows on floor beneath opaque bins (depthMask stays false)
     const sl = this.shadowLocs;
@@ -1789,7 +1756,6 @@ export class Viewport3D {
       const gl = this.gl;
       this.clearUploadedBuffers();
       if (this.bgQuadBuf) gl.deleteBuffer(this.bgQuadBuf);
-      if (this.gridBuf) gl.deleteBuffer(this.gridBuf);
       if (this.borderBuf) gl.deleteBuffer(this.borderBuf);
       if (this.marginBuf) gl.deleteBuffer(this.marginBuf);
       if (this.bgProg) gl.deleteProgram(this.bgProg);

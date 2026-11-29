@@ -523,7 +523,6 @@ class GridfinityStudioApp {
             <button id="cam-preset-iso" type="button" title="Isometric 3D view" aria-label="Isometric 3D view">${ICONS.iso}<span>Iso</span></button>
             <button id="cam-preset-top" type="button" title="Top-down view" aria-label="Top view">${ICONS.top}<span>Top</span></button>
             <button id="cam-preset-front" type="button" title="Front view" aria-label="Front view">${ICONS.front}<span>Front</span></button>
-            <button id="cam-preset-reset" type="button" title="Reset &amp; fit camera" aria-label="Reset camera">Reset</button>
           </div>
         </main>
 
@@ -571,7 +570,6 @@ class GridfinityStudioApp {
     this.root.querySelector('#cam-preset-iso')?.addEventListener('click', () => this.viewport?.setCameraPreset('iso'));
     this.root.querySelector('#cam-preset-top')?.addEventListener('click', () => this.viewport?.setCameraPreset('top'));
     this.root.querySelector('#cam-preset-front')?.addEventListener('click', () => this.viewport?.setCameraPreset('front'));
-    this.root.querySelector('#cam-preset-reset')?.addEventListener('click', () => this.viewport?.setCameraPreset('iso', true));
 
     this.root.querySelector('#btn-mode-single')!.addEventListener('click', () => {
       if (this.state.mode === 'single') return;
