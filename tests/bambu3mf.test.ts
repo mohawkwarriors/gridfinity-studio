@@ -141,7 +141,14 @@ describe('Bambu Studio 3MF Exporter', () => {
     expect(projectSettings.filament_type).toEqual(['PLA', 'PLA']);
     expect(projectSettings.enable_support).toBe('0');
 
-    // Flat sticker mode emits 1 single-color part (no 3D embossed glyphs)
+    // Recessed mode emits 1 single-color part (tactile pocket + letters, no AMS needed)
+    const recessedStyle = { ...DEFAULT_LABEL_STYLE, mode: 'recessed' as const };
+    const recessedMesh = generateBinMesh(bin, 'trycer', recessedStyle).mesh;
+    const recessedExport = buildSingleBin3mf(bin, recessedMesh, BED_PRESETS.medium, recessedStyle);
+    expect(recessedExport.multiColorObjectCount).toBe(0);
+    expect(recessedExport.filamentColors).toEqual(['#4F6F86']);
+
+    // Flat sticker mode emits 1 single-color part (no 3D glyphs)
     const flatMesh = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'flat' }).mesh;
     const flatExport = buildSingleBin3mf(bin, flatMesh, BED_PRESETS.medium, {
       ...DEFAULT_LABEL_STYLE,

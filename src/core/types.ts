@@ -45,7 +45,7 @@ export type LabelWall = 'north' | 'south' | 'east' | 'west';
 
 export type LabelSide = 'auto' | LabelWall;
 
-export type LabelMode = 'embossed' | 'flat';
+export type LabelMode = 'flush' | 'recessed' | 'flat';
 
 export type LabelAlign = 'center' | 'left';
 
@@ -53,11 +53,11 @@ export interface LabelStyleConfig {
   mode: LabelMode;
   align: LabelAlign;
   fontSizeMm: number;      // 4.0..7.0 mm nominal cap height
-  embossHeightMm: number;  // 0.3..0.5 mm (safe for stacking lip clearance)
+  embossHeightMm: number;  // 0.3..0.5 mm tactile relief height inside recessed pocket
   shelfFull: boolean;      // Uniform shelf span (wall-to-wall vs centered tab)
-  /** Split 3D embossed labels into a contrasting AMS filament slot in Bambu Studio .3mf exports */
+  /** Split flush 3D labels into a contrasting AMS filament slot in Bambu Studio .3mf exports */
   amsMultiColor: boolean;
-  /** Preferred AMS filament hex color for embossed label text (e.g. #FFFFFF or #1E2024) */
+  /** Preferred AMS filament hex color for flush label text (e.g. #FFFFFF or #1E2024) */
   amsLabelColor: string;
 }
 

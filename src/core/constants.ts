@@ -89,6 +89,8 @@ export const GF = {
   DIVIDER_TOP_CLEARANCE: 1.4, // Below z_body so stacked feet never collide
   LABEL_SHELF_DEPTH: 11.5,
   LABEL_SHELF_THICKNESS: 1.6,
+  LABEL_FLUSH_INLAY_DEPTH: 0.6,
+  LABEL_POCKET_DEPTH: 0.55,
   SCOOP_RADIUS: 11.0,
 
   /** Print bed packing spacing between bins (mm) */
@@ -105,7 +107,7 @@ export const DEFAULT_BASEPLATE_CONFIG: BaseplateConfig = {
 };
 
 export const DEFAULT_LABEL_STYLE: LabelStyleConfig = {
-  mode: 'embossed',
+  mode: 'flush',
   align: 'center',
   fontSizeMm: 5.2,
   embossHeightMm: 0.4,

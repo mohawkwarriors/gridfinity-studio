@@ -75,7 +75,7 @@ function sanitizeLabelStyle(raw: unknown): LabelStyleConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_LABEL_STYLE };
   const obj = raw as Partial<LabelStyleConfig>;
   return {
-    mode: obj.mode === 'flat' ? 'flat' : 'embossed',
+    mode: obj.mode === 'flat' ? 'flat' : obj.mode === 'recessed' ? 'recessed' : 'flush',
     align: obj.align === 'left' ? 'left' : 'center',
     fontSizeMm: clampFloat(obj.fontSizeMm, 4.0, 7.0, DEFAULT_LABEL_STYLE.fontSizeMm),
     embossHeightMm: clampFloat(obj.embossHeightMm, 0.3, 0.5, DEFAULT_LABEL_STYLE.embossHeightMm),

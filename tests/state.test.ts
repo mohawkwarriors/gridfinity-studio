@@ -98,10 +98,12 @@ describe('Project State Sanitizer', () => {
     expect(clean.baseplate.style).toBe('skeleton');
     expect(clean.baseplate.includeSpacers).toBe(false);
     expect(clean.baseplate.spacerAlignment).toBe('centered');
-    expect(clean.labelStyle.mode).toBe('embossed');
+    expect(clean.labelStyle.mode).toBe('flush');
     expect(clean.labelStyle.align).toBe('center');
     expect(clean.labelStyle.fontSizeMm).toBe(7);
     expect(clean.labelStyle.embossHeightMm).toBe(0.5);
+    expect(sanitizeProjectState({ labelStyle: { mode: 'recessed' } }).labelStyle.mode).toBe('recessed');
+    expect(sanitizeProjectState({ labelStyle: { mode: 'embossed' } }).labelStyle.mode).toBe('flush');
     expect(clean.bins[0].id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
     expect(clean.bins[0].drawerLayer).toBe(0);
     expect(clean.bins[0].labelText).toBe('M3 BOLTS');

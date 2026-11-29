@@ -91,9 +91,9 @@ export function pickAutoLabelColor(binColorHex: string): '#FFFFFF' | '#1E2024' {
 }
 
 /**
- * Generates watertight 3D embossed lettering sitting on top of a Gridfinity label shelf.
- * Each stroke segment is emitted as its own closed manifold prism component embedded 0.15 mm
- * into the shelf deck, staying strictly within `zTop + embossHeightMm` (clamped <= 0.5 mm).
+ * Generates watertight 3D lettering for a Gridfinity label shelf:
+ * - In `flush` mode (AMS multi-color): inlaid 0.60 mm deep into the shelf with top strictly flush at `deck.zTop`.
+ * - In `recessed` mode (single-extruder): raised tactile lettering inside the recessed pocket, staying below the bin rim.
  */
 export function generateLabelTextMesh(
   rawText: string,
@@ -107,7 +107,7 @@ export function generateLabelTextMesh(
   const flatDepth = deck.flatYMax - deck.flatYMin;
   if (usableW < 6.0 || flatDepth < 3.4) return null;
 
-  const embossH = Math.max(0.3, Math.min(0.5, style.embossHeightMm));
+  const reliefH = Math.max(0.3, Math.min(0.45, style.embossHeightMm));
   let capH = Math.min(Math.max(4.0, Math.min(7.0, style.fontSizeMm)), Math.max(2.6, flatDepth - 1.4));
 
   const charAspect = 0.62;
@@ -159,8 +159,9 @@ export function generateLabelTextMesh(
     return [deck.usableXLo + startU + lx, baseDepth + ly];
   };
 
-  const zBot = deck.zTop - 0.15;
-  const zTop = deck.zTop + embossH;
+  const isFlush = style.mode === 'flush';
+  const zBot = isFlush ? deck.zTop - GF.LABEL_FLUSH_INLAY_DEPTH : deck.zTop - 0.15;
+  const zTop = isFlush ? deck.zTop : deck.zTop + reliefH;
 
   const coords: number[] = [];
   const tris: number[] = [];

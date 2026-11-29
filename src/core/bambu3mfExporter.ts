@@ -684,7 +684,7 @@ export function buildSingleBin3mf(
     displayName,
     bin.color,
     cleanLabel,
-    labelStyle.mode === 'embossed',
+    labelStyle.mode === 'flush',
   );
 
   return buildBambu3mfArchive({
@@ -717,7 +717,7 @@ export interface Project3mfMeshResolvers {
 /**
  * Exports an entire multi-plate auto-arranged Gridfinity project (bins, baseplate tiles,
  * edge spacers) into a single native Bambu Studio `.3mf` project file with preserved colors,
- * per-plate arrangement, deduplicated meshes, and automatic Black/White AMS embossed labels.
+ * per-plate arrangement, deduplicated meshes, and automatic Black/White AMS flush labels.
  */
 export function buildProject3mf(
   pack: ProjectPackResult,
@@ -728,7 +728,7 @@ export function buildProject3mf(
 ): Bambu3mfExportResult {
   const objectsByKey = new Map<string, Bambu3mfObjectSpec>();
   const plates: Bambu3mfPlateSpec[] = [];
-  const useAmsLabels = labelStyle.mode === 'embossed';
+  const useAmsLabels = labelStyle.mode === 'flush';
 
   for (let pIdx = 0; pIdx < pack.plates.length; pIdx++) {
     const packedPlate = pack.plates[pIdx];

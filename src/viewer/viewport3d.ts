@@ -11,6 +11,8 @@ export interface SceneMeshItem {
   pickable?: boolean;
   /** Optional world-XY centers of occupied 42 mm cells for non-rectangular contact shadows */
   shadowCells?: Array<[number, number]>;
+  /** Pulls flush coplanar multi-color inlays cleanly in front of the underlying deck without z-fighting */
+  flushOverlay?: boolean;
 }
 
 export interface FloorGridConfig {
@@ -218,6 +220,7 @@ interface UploadedItem {
   ghost: boolean;
   castShadow: boolean;
   pickable: boolean;
+  flushOverlay: boolean;
 }
 
 interface BgLocs {
@@ -1120,6 +1123,7 @@ export class Viewport3D {
           ghost: Boolean(item.ghost),
           castShadow: item.castShadow !== false,
           pickable: item.pickable !== false,
+          flushOverlay: Boolean(item.flushOverlay),
         });
       }
 
@@ -1421,6 +1425,9 @@ export class Viewport3D {
 
     for (const item of this.uploaded) {
       gl.depthMask(!item.ghost);
+      if (item.flushOverlay) {
+        gl.polygonOffset(-1.5, -2.0);
+      }
       gl.bindBuffer(gl.ARRAY_BUFFER, item.posBuf);
       gl.vertexAttribPointer(ml.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, item.normBuf);
@@ -1431,6 +1438,9 @@ export class Viewport3D {
       gl.uniform3fv(ml.uBoxCenter, item.boxCenter);
       gl.uniform3fv(ml.uBoxHalf, item.boxHalf);
       gl.drawArrays(gl.TRIANGLES, 0, item.vertCount);
+      if (item.flushOverlay) {
+        gl.polygonOffset(1.0, 1.0);
+      }
     }
     gl.depthMask(true);
     gl.disableVertexAttribArray(ml.aPos);
@@ -1443,6 +1453,7 @@ export class Viewport3D {
     gl.enableVertexAttribArray(ll.aPos);
 
     for (const item of this.uploaded) {
+      if (item.flushOverlay && !this.wireframe) continue;
       if (this.wireframe) {
         this.ensureWireBuffer(gl, item);
       }

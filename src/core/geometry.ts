@@ -185,9 +185,11 @@ class MeshBuilder {
   /**
    * Lofts a closed watertight solid along increasing X through an array of slices.
    * Every slice must have the same vertex count K >= 3, ordered CCW when viewed from +X (+Y right, +Z up),
-   * star-shaped from vertex 0 (wall/floor corner anchor).
+   * star-shaped from vertex 0 (or optional interior `capAnchor`).
    */
-  addLoftedYZ(slices: Array<{ x: number; profileYZ: Array<[number, number]> }>): void {
+  addLoftedYZ(
+    slices: Array<{ x: number; profileYZ: Array<[number, number]>; capAnchor?: [number, number] }>,
+  ): void {
     const numSlices = slices.length;
     if (numSlices < 2) return;
     const k = slices[0].profileYZ.length;
@@ -214,11 +216,23 @@ class MeshBuilder {
 
     const first = rings[0];
     const last = rings[numSlices - 1];
-    for (let i = 1; i < k - 1; i++) {
-      // +X end cap (CCW from +X)
-      this.addTri(last[0], last[i], last[i + 1]);
-      // -X start cap (CW from +X)
-      this.addTri(first[0], first[i + 1], first[i]);
+    const firstAnchor = slices[0].capAnchor;
+    const lastAnchor = slices[numSlices - 1].capAnchor;
+    if (firstAnchor && lastAnchor) {
+      const fc = this.addVertex(slices[0].x, firstAnchor[0], firstAnchor[1]);
+      const lc = this.addVertex(slices[numSlices - 1].x, lastAnchor[0], lastAnchor[1]);
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k;
+        this.addTri(lc, last[i], last[j]);
+        this.addTri(fc, first[j], first[i]);
+      }
+    } else {
+      for (let i = 1; i < k - 1; i++) {
+        // +X end cap (CCW from +X)
+        this.addTri(last[0], last[i], last[i + 1]);
+        // -X start cap (CW from +X)
+        this.addTri(first[0], first[i + 1], first[i]);
+      }
     }
   }
 
@@ -226,7 +240,9 @@ class MeshBuilder {
    * Lofts a closed watertight solid along increasing Y through an array of (x, z) profile slices.
    * Mirrors `addLoftedYZ` for East (+X) wall shelves with exact outward-facing CCW winding.
    */
-  addLoftedXZ(slices: Array<{ y: number; profileXZ: Array<[number, number]> }>): void {
+  addLoftedXZ(
+    slices: Array<{ y: number; profileXZ: Array<[number, number]>; capAnchor?: [number, number] }>,
+  ): void {
     const numSlices = slices.length;
     if (numSlices < 2) return;
     const k = slices[0].profileXZ.length;
@@ -253,11 +269,23 @@ class MeshBuilder {
 
     const first = rings[0];
     const last = rings[numSlices - 1];
-    for (let i = 1; i < k - 1; i++) {
-      // +Y end cap (outward +Y)
-      this.addTri(last[0], last[i + 1], last[i]);
-      // -Y start cap (outward -Y)
-      this.addTri(first[0], first[i], first[i + 1]);
+    const firstAnchor = slices[0].capAnchor;
+    const lastAnchor = slices[numSlices - 1].capAnchor;
+    if (firstAnchor && lastAnchor) {
+      const fc = this.addVertex(firstAnchor[0], slices[0].y, firstAnchor[1]);
+      const lc = this.addVertex(lastAnchor[0], slices[numSlices - 1].y, lastAnchor[1]);
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k;
+        this.addTri(lc, last[j], last[i]);
+        this.addTri(fc, first[i], first[j]);
+      }
+    } else {
+      for (let i = 1; i < k - 1; i++) {
+        // +Y end cap (outward +Y)
+        this.addTri(last[0], last[i + 1], last[i]);
+        // -Y start cap (outward -Y)
+        this.addTri(first[0], first[i], first[i + 1]);
+      }
     }
   }
 
@@ -1362,6 +1390,9 @@ export function generateBinMesh(
   }
 
   // 3. Label Shelf (user-selected side, or short side when labelSide === 'auto')
+  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
+  const trimmedLabel = (bin.labelText ?? '').trim();
+  const wantRecessedPocket = activeStyle.mode === 'recessed' && trimmedLabel.length > 0;
   const labelWall = getLabelShelfWall(bin);
   const isVerticalLabelWall = labelWall === 'east' || labelWall === 'west';
   const wallSign: 1 | -1 = labelWall === 'north' || labelWall === 'east' ? 1 : -1;
@@ -1373,12 +1404,14 @@ export function generateBinMesh(
   if (bin.labelShelf && !labelShelfSuppressed && bodyHeight - GF.FLOOR_Z > 12) {
     const targetRuns = straightRunsInfo.filter((s) => s.wall === labelWall);
     const fullSpan = bin.labelShelfFull !== false;
+    const lipInnerOverhang = bin.stackable ? GF.LIP_SHELF_INSET - wallT : 0;
 
     targetRuns.forEach((seg, sIdx) => {
       if (seg.endCoord - seg.startCoord < 8.0) return;
       const wallOuter = wallSign * seg.fixedCoord;
       const wallInner = wallOuter - wallSign * wallT;
-      const zTop = bodyHeight - 0.55;
+      // Flush with the stacking lip shelf (z = bodyHeight) — eliminates the overhanging shadow slot
+      const zTop = bodyHeight;
       const shelfT = GF.LABEL_SHELF_THICKNESS; // 1.6 mm
       const lipR = shelfT * 0.5; // 0.8 mm smooth semicircular bullnose lip
       const zFrontBot = zTop - shelfT;
@@ -1422,13 +1455,41 @@ export function generateBinMesh(
       const span = uHi - uLo;
       if (span < 8.0) return;
 
-      const rawU: number[] = [];
       const cornerSegs = 6;
       const flareLen = Math.min(6.5, (seg.endCoord - seg.startCoord) * 0.24);
       const flareSegs = 6;
       const wingLen = seg.straightLen <= 40.0 ? Math.min(2.8, span * 0.12) : Math.min(8.0, span * 0.26);
       const wingSegs = 8;
 
+      // Exposed flat deck bounds for label placement (staying clear of stacking lip overhang)
+      const usableLo = touchStart ? seg.startCoord + 1.6 : uLo + wingLen + 0.5;
+      const usableHi = touchEnd ? seg.endCoord - 1.6 : uHi - wingLen - 0.5;
+      const usableW = usableHi - usableLo;
+      const wallClearMargin = lipInnerOverhang + 0.45;
+      const frontClearMargin = lipR + 0.35;
+      const wallClear = wallInner - wallSign * wallClearMargin;
+      const frontClear = wallInner - wallSign * (baseDepth - frontClearMargin);
+      const flatMin = Math.min(wallClear, frontClear);
+      const flatMax = Math.max(wallClear, frontClear);
+      const flatDepth = flatMax - flatMin;
+
+      // Optional recessed well carved directly into the flush shelf for non-AMS tactile printing
+      const pocketDepth = GF.LABEL_POCKET_DEPTH; // 0.55 mm
+      const pocketBevel = 0.25;
+      const uPocketLo = Math.max(uLo + 1.0, usableLo - 0.2);
+      const uPocketHi = Math.min(uHi - 1.0, usableHi + 0.2);
+      const hasPocket =
+        wantRecessedPocket &&
+        usableW >= 6.0 &&
+        flatDepth >= 4.0 &&
+        uPocketHi - uPocketLo >= 5.0;
+
+      const dPocketBack = wallInner - wallSign * (lipInnerOverhang + 0.25);
+      const dPocketBackIn = dPocketBack - wallSign * pocketBevel;
+      const dPocketFront = wallInner - wallSign * (baseDepth - lipR - 0.30);
+      const dPocketFrontIn = dPocketFront + wallSign * pocketBevel;
+
+      const rawU: number[] = [];
       if (touchStart) {
         for (let i = 0; i <= cornerSegs; i++) {
           const theta = (Math.PI / 2) * (1 - i / cornerSegs);
@@ -1441,6 +1502,10 @@ export function generateBinMesh(
         for (let i = 0; i <= wingSegs; i++) {
           rawU.push(uLo + (wingLen * i) / wingSegs);
         }
+      }
+
+      if (hasPocket) {
+        rawU.push(uPocketLo - pocketBevel, uPocketLo, uPocketHi, uPocketHi + pocketBevel);
       }
 
       if (touchEnd) {
@@ -1513,11 +1578,35 @@ export function generateBinMesh(
         const drop = Math.min(maxCoveDrop, ddCove * 1.48);
         const zBackBot = zFrontBot - drop;
 
-        // Profile in (depthCoord, z), star-anchored at vertex 0 = (dBack, zTop)
-        const rawProfile: Array<[number, number]> = [
-          [dBack, zTop],
-          [dLipCenter, zTop],
-        ];
+        // Top deck profile: flat flush deck or beveled recessed pocket well
+        const rawProfile: Array<[number, number]> = [[dBack, zTop]];
+        if (hasPocket) {
+          let pocketScale = 0;
+          if (u >= uPocketLo && u <= uPocketHi) {
+            pocketScale = 1;
+          } else if (u > uPocketLo - pocketBevel && u < uPocketLo) {
+            pocketScale = (u - (uPocketLo - pocketBevel)) / pocketBevel;
+          } else if (u > uPocketHi && u < uPocketHi + pocketBevel) {
+            pocketScale = (uPocketHi + pocketBevel - u) / pocketBevel;
+          }
+          const spanD = Math.max(0.4, wallSign * (dBack - dLipCenter));
+          const rawT1 = (wallSign * (dBack - dPocketBack)) / spanD;
+          const rawT2 = (wallSign * (dBack - dPocketBackIn)) / spanD;
+          const rawT3 = (wallSign * (dBack - dPocketFrontIn)) / spanD;
+          const rawT4 = (wallSign * (dBack - dPocketFront)) / spanD;
+          const fitsFullPocket = rawT1 > 0.04 && rawT4 < 0.96 && rawT3 - rawT2 > 0.08;
+          const [t1, t2, t3, t4] = fitsFullPocket
+            ? [rawT1, rawT2, rawT3, rawT4]
+            : [0.15, 0.25, 0.75, 0.85];
+          const zWell = zTop - pocketDepth * (fitsFullPocket ? pocketScale : 0);
+          rawProfile.push(
+            [dBack - wallSign * spanD * t1, zTop],
+            [dBack - wallSign * spanD * t2, zWell],
+            [dBack - wallSign * spanD * t3, zWell],
+            [dBack - wallSign * spanD * t4, zTop],
+          );
+        }
+        rawProfile.push([dLipCenter, zTop]);
 
         const zLipMid = zTop - lipR;
         for (let k = 1; k <= lipArcSegs; k++) {
@@ -1535,26 +1624,28 @@ export function generateBinMesh(
 
         rawProfile.push([dBack, zBackBot]);
 
-        // Ensure strictly CCW winding in (d, z) while keeping vertex 0 as star-center anchor
+        // Ensure strictly CCW winding in (d, z) while keeping vertex 0 at (dBack, zTop)
         const profile = wallSign > 0 ? rawProfile : [rawProfile[0], ...rawProfile.slice(1).reverse()];
-        return { u, profile };
+        const capAnchor: [number, number] | undefined = hasPocket
+          ? [dBack + (dLipCenter - dBack) * 0.35, zTop - lipR]
+          : undefined;
+        return { u, profile, capAnchor };
       });
 
       builder.beginComponent(sIdx === 0 ? 'label_shelf' : `label_shelf_${sIdx}`);
       if (isVerticalLabelWall) {
-        builder.addLoftedXZ(profiles.map(({ u, profile }) => ({ y: u, profileXZ: profile })));
+        builder.addLoftedXZ(
+          profiles.map(({ u, profile, capAnchor }) => ({ y: u, profileXZ: profile, capAnchor })),
+        );
       } else {
-        builder.addLoftedYZ(profiles.map(({ u, profile }) => ({ x: u, profileYZ: profile })));
+        builder.addLoftedYZ(
+          profiles.map(({ u, profile, capAnchor }) => ({ x: u, profileYZ: profile, capAnchor })),
+        );
       }
       builder.endComponent();
 
-      // Track the widest safe flat deck across targetRuns for 3D embossed label placement
-      const usableLo = touchStart ? seg.startCoord + 1.6 : uLo + wingLen + 0.5;
-      const usableHi = touchEnd ? seg.endCoord - 1.6 : uHi - wingLen - 0.5;
-      const usableW = usableHi - usableLo;
-      const flatMin = wallSign > 0 ? wallInner - baseDepth + lipR + 0.35 : wallInner + 0.35;
-      const flatMax = wallSign > 0 ? wallInner - 0.35 : wallInner + baseDepth - lipR - 0.35;
-      if (usableW >= 6.0 && flatMax - flatMin >= 3.4) {
+      // Track the widest safe flat deck across targetRuns for 3D label placement
+      if (usableW >= 6.0 && flatDepth >= 3.4) {
         const prevW = bestLabelDeck ? bestLabelDeck.usableXHi - bestLabelDeck.usableXLo : -1;
         if (
           !bestLabelDeck ||
@@ -1566,7 +1657,7 @@ export function generateBinMesh(
             usableXHi: usableHi,
             flatYMin: flatMin,
             flatYMax: flatMax,
-            zTop,
+            zTop: hasPocket ? zTop - pocketDepth : zTop,
             wall: labelWall,
             fixedCoord: seg.fixedCoord,
           };
@@ -1579,10 +1670,12 @@ export function generateBinMesh(
 
   let mesh = builder.build();
 
-  // 4. Optional Uniform 3D Embossed Label Text on the widest eligible label shelf deck
-  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
-  const trimmedLabel = (bin.labelText ?? '').trim();
-  if (bestLabelDeck && trimmedLabel.length > 0 && activeStyle.mode === 'embossed') {
+  // 4. Optional Uniform 3D Label Text (Flush AMS inlay or Recessed tactile relief)
+  if (
+    bestLabelDeck &&
+    trimmedLabel.length > 0 &&
+    (activeStyle.mode === 'flush' || activeStyle.mode === 'recessed')
+  ) {
     const textMesh = generateLabelTextMesh(trimmedLabel, bestLabelDeck, activeStyle);
     if (textMesh) {
       mesh = mergeMeshes([mesh, textMesh]);

@@ -52,21 +52,34 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       }),
     ];
 
-    for (const bin of testCases) {
-      const { mesh, metrics } = generateBinMesh(bin, 'trycer', DEFAULT_LABEL_STYLE);
-      const report = validateMesh(mesh);
+    for (const mode of ['flush', 'recessed'] as const) {
+      for (const bin of testCases) {
+        const { mesh, metrics } = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode });
+        const report = validateMesh(mesh);
 
-      expect(report.isWatertight, `${bin.labelText} watertight`).toBe(true);
-      expect(report.openEdges, `${bin.labelText} openEdges`).toBe(0);
-      expect(report.nonManifoldEdges, `${bin.labelText} nonManifoldEdges`).toBe(0);
-      expect(report.degenerateTriangles, `${bin.labelText} degenerateTriangles`).toBe(0);
-      expect(report.signedVolumeMm3, `${bin.labelText} positive volume`).toBeGreaterThan(0);
+        expect(report.isWatertight, `${mode}:${bin.labelText} watertight`).toBe(true);
+        expect(report.openEdges, `${mode}:${bin.labelText} openEdges`).toBe(0);
+        expect(report.nonManifoldEdges, `${mode}:${bin.labelText} nonManifoldEdges`).toBe(0);
+        expect(report.degenerateTriangles, `${mode}:${bin.labelText} degenerateTriangles`).toBe(0);
+        expect(report.signedVolumeMm3, `${mode}:${bin.labelText} positive volume`).toBeGreaterThan(0);
 
-      // Embossed text must never exceed bin totalHeight (even on non-stackable flat bins!)
-      expect(report.bounds.maxZ).toBeLessThanOrEqual(metrics.totalHeight + 0.01);
-      // Must include embossed glyph components
-      const glyphComps = (mesh.components ?? []).filter((c) => c.name.startsWith('label_glyph_'));
-      expect(glyphComps.length).toBeGreaterThan(0);
+        // Neither flush nor recessed labels may ever protrude above bodyHeight (100% stackable)
+        expect(report.bounds.maxZ).toBeLessThanOrEqual(metrics.totalHeight + 0.01);
+        const glyphComps = (mesh.components ?? []).filter((c) => c.name.startsWith('label_glyph_'));
+        expect(glyphComps.length).toBeGreaterThan(0);
+        let glyphMaxZ = -Infinity;
+        for (const comp of glyphComps) {
+          for (let i = comp.indexStart; i < comp.indexStart + comp.indexCount; i++) {
+            const z = mesh.positions[mesh.indices[i] * 3 + 2];
+            if (z > glyphMaxZ) glyphMaxZ = z;
+          }
+        }
+        if (mode === 'flush') {
+          expect(glyphMaxZ).toBeCloseTo(metrics.bodyHeight, 2);
+        } else {
+          expect(glyphMaxZ).toBeLessThan(metrics.bodyHeight - 0.05);
+        }
+      }
     }
   });
 
@@ -176,6 +189,14 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       expect(report.nonManifoldEdges, `${side} nonManifoldEdges`).toBe(0);
       expect(report.signedVolumeMm3, `${side} positive signed volume`).toBeGreaterThan(0);
       expect(metrics.labelShelfSuppressed).toBe(false);
+
+      const recessedRes = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'recessed' });
+      const recessedReport = validateMesh(recessedRes.mesh);
+      expect(recessedReport.isWatertight, `${side} recessed watertight`).toBe(true);
+      expect(recessedReport.openEdges, `${side} recessed openEdges`).toBe(0);
+      expect(recessedReport.nonManifoldEdges, `${side} recessed nonManifoldEdges`).toBe(0);
+      expect(recessedReport.degenerateTriangles, `${side} recessed degenerateTriangles`).toBe(0);
+      expect(recessedReport.signedVolumeMm3, `${side} recessed positive signed volume`).toBeGreaterThan(0);
 
       const shelfComp = mesh.components!.find((c) => c.name === 'label_shelf')!;
       const glyphComps = mesh.components!.filter((c) => c.name.startsWith('label_glyph_'));

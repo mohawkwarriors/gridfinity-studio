@@ -78,6 +78,7 @@ import type {
   CellCoord,
   DrawerLayer,
   DrawerUnit,
+  LabelMode,
   LabelSide,
   LabelWall,
   ProjectPackResult,
@@ -823,12 +824,12 @@ class GridfinityStudioApp {
 
     const hasBins = this.state.bins.length > 0;
     const singleHasAmsLabel =
-      this.state.labelStyle.mode === 'embossed' &&
+      this.state.labelStyle.mode === 'flush' &&
       bin.labelShelf &&
       bin.labelText.trim().length > 0 &&
       !clampNotchesForBin(bin, bin.notches)[getLabelShelfWall(bin)];
     const multiHasAmsLabel =
-      this.state.labelStyle.mode === 'embossed' &&
+      this.state.labelStyle.mode === 'flush' &&
       this.state.bins.some(
         (b) =>
           b.labelShelf &&
@@ -1390,10 +1391,12 @@ class GridfinityStudioApp {
       <div class="card-section">
         <div class="row-between">
           <label class="field-label" for="bin-label-input">Bin Label</label>
-          <span class="field-meta" title="Label placed on ${labelWallName} wall${labelSide === 'auto' ? ' (auto short side)' : ''} in auto-contrasting ${autoLabelName}">${
-            this.state.labelStyle.mode === 'embossed'
+          <span class="field-meta" title="Label placed on ${labelWallName} wall${labelSide === 'auto' ? ' (auto short side)' : ''}">${
+            this.state.labelStyle.mode === 'flush'
               ? `${labelWallName} · <span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:${autoLabelHex};margin:0 3px 1px 1px;"></span>${autoLabelName}`
-              : `${labelWallName} · Sticker`
+              : this.state.labelStyle.mode === 'recessed'
+                ? `${labelWallName} · Recessed`
+                : `${labelWallName} · Sticker`
           }</span>
         </div>
         <div class="label-input-row">
@@ -1408,24 +1411,31 @@ class GridfinityStudioApp {
           />
           <button id="btn-clear-label" type="button" class="mini-icon-btn" title="Clear label" aria-label="Clear bin label" style="${bin.labelText.trim().length > 0 ? '' : 'display:none'}">×</button>
         </div>
-        <div class="label-side-seg" role="group" aria-label="Label side wall">
+        <div class="notch-diagram-row label-diagram-row">
+          <div class="notch-diagram label-diagram" role="group" aria-label="Tap any wall edge to place the bin label">
+            <button type="button" data-label-side="north" class="nd-edge nd-north ${bin.labelShelf && labelWall === 'north' ? 'active' : ''} ${effectiveNotches.north ? 'is-notched' : ''}" title="Back wall (+Y)${effectiveNotches.north ? ' — notched' : ''}" aria-label="Place label on Back wall" aria-pressed="${bin.labelShelf && labelWall === 'north'}"></button>
+            <button type="button" data-label-side="south" class="nd-edge nd-south ${bin.labelShelf && labelWall === 'south' ? 'active' : ''} ${effectiveNotches.south ? 'is-notched' : ''}" title="Front wall (−Y)${effectiveNotches.south ? ' — notched' : ''}" aria-label="Place label on Front wall" aria-pressed="${bin.labelShelf && labelWall === 'south'}"></button>
+            <button type="button" data-label-side="west" class="nd-edge nd-west ${bin.labelShelf && labelWall === 'west' ? 'active' : ''} ${effectiveNotches.west ? 'is-notched' : ''}" title="Left wall (−X)${effectiveNotches.west ? ' — notched' : ''}" aria-label="Place label on Left wall" aria-pressed="${bin.labelShelf && labelWall === 'west'}"></button>
+            <button type="button" data-label-side="east" class="nd-edge nd-east ${bin.labelShelf && labelWall === 'east' ? 'active' : ''} ${effectiveNotches.east ? 'is-notched' : ''}" title="Right wall (+X)${effectiveNotches.east ? ' — notched' : ''}" aria-label="Place label on Right wall" aria-pressed="${bin.labelShelf && labelWall === 'east'}"></button>
+            <button type="button" data-label-side="auto" class="nd-center ${labelSide === 'auto' && bin.labelShelf ? 'active' : ''}" title="Automatically place label on the short wall" aria-pressed="${labelSide === 'auto'}">${labelSide === 'auto' ? 'Auto · Short' : 'Auto'}</button>
+          </div>
+        </div>
+        <div class="label-mode-seg" role="group" aria-label="Label print style">
           ${(
             [
-              ['auto', 'Short', 'Automatically pick the short side'],
-              ['north', 'Back', 'Back wall (+Y)'],
-              ['south', 'Front', 'Front wall (−Y)'],
-              ['west', 'Left', 'Left wall (−X)'],
-              ['east', 'Right', 'Right wall (+X)'],
-            ] as Array<[LabelSide, string, string]>
+              ['flush', 'Flush · AMS', 'Flush multi-color AMS inlay (0 mm protrusion, stackable)'],
+              ['recessed', 'Recessed', 'Single-color recessed pocket with tactile letters (no AMS needed)'],
+              ['flat', 'Sticker', 'Flat blank shelf for printable stickers'],
+            ] as Array<[LabelMode, string, string]>
           )
             .map(
-              ([sideVal, text, tip]) => `
+              ([modeVal, text, tip]) => `
             <button
               type="button"
-              data-label-side="${sideVal}"
-              class="${labelSide === sideVal ? 'active' : ''}"
+              data-label-mode="${modeVal}"
+              class="${this.state.labelStyle.mode === modeVal ? 'active' : ''}"
               title="${tip}"
-              aria-pressed="${labelSide === sideVal}"
+              aria-pressed="${this.state.labelStyle.mode === modeVal}"
             >${text}</button>
           `,
             )
@@ -1646,6 +1656,13 @@ class GridfinityStudioApp {
         target.labelShelfFull = this.state.labelStyle.shelfFull;
         const shelfCheckbox = card.querySelector<HTMLInputElement>('#toggle-label');
         if (shelfCheckbox) shelfCheckbox.checked = true;
+        const activeWall = getLabelShelfWall(target);
+        card.querySelectorAll<HTMLButtonElement>('.label-diagram [data-label-side]').forEach((btn) => {
+          const s = btn.dataset.labelSide;
+          const on = s === 'auto' ? (!target.labelSide || target.labelSide === 'auto') : s === activeWall;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-pressed', String(on));
+        });
       }
       this.packCacheKey = '';
       this.saveState();
@@ -1693,16 +1710,35 @@ class GridfinityStudioApp {
       }, 'Clear bin label');
     });
 
-    // Label side picker (Short / Back / Front / Left / Right)
+    // Label wall map (Back / Front / Left / Right / Auto)
     card.querySelectorAll<HTMLButtonElement>('[data-label-side]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextSide = btn.dataset.labelSide as LabelSide;
         this.mutateActiveBin((b) => {
           b.labelSide = nextSide;
-          if (!b.labelShelf && (nextSide !== 'auto' || b.labelText.trim().length > 0)) {
+          if (!b.labelShelf) {
             b.labelShelf = true;
           }
         }, 'Change label side');
+      });
+    });
+
+    // Label print style picker (Flush · AMS / Recessed / Sticker)
+    card.querySelectorAll<HTMLButtonElement>('[data-label-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.labelMode as LabelMode;
+        if (this.state.labelStyle.mode === nextMode) return;
+        const desc =
+          nextMode === 'flush'
+            ? 'Flush AMS labels'
+            : nextMode === 'recessed'
+              ? 'Recessed labels'
+              : 'Flat sticker labels';
+        this.recordUndo(desc);
+        this.state.labelStyle.mode = nextMode;
+        this.packCacheKey = '';
+        this.saveState();
+        this.renderUI(false);
       });
     });
 
@@ -1945,11 +1981,11 @@ class GridfinityStudioApp {
         }
 
         ${
-          this.state.labelStyle.mode === 'embossed'
+          this.state.labelStyle.mode === 'flush'
             ? `
           <div class="adv-row" style="margin-top:10px;">
             <span class="adv-row-label">AMS Label Color</span>
-            <span class="field-meta" title="Embossed labels automatically use Black or White filament based on each bin's color">
+            <span class="field-meta" title="Flush AMS labels automatically use Black or White filament based on each bin's color">
               <span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:#FFFFFF;margin-right:2px;"></span><span class="ams-swatch-chip" style="display:inline-block;vertical-align:middle;background:#1E2024;margin-right:4px;"></span>Auto B/W
             </span>
           </div>
@@ -2556,9 +2592,10 @@ class GridfinityStudioApp {
         </div>
 
         <div class="uniform-label-controls">
-          <div class="pill-segmented quiet-sub-seg" role="group" aria-label="Uniform label mode">
-            <button id="ls-mode-embossed" type="button" class="${ls.mode === 'embossed' ? 'active' : ''}">3D Embossed</button>
-            <button id="ls-mode-flat" type="button" class="${ls.mode === 'flat' ? 'active' : ''}">Flat Sticker</button>
+          <div class="pill-segmented quiet-sub-seg three-col" role="group" aria-label="Uniform label mode">
+            <button id="ls-mode-flush" type="button" class="${ls.mode === 'flush' ? 'active' : ''}">Flush · AMS</button>
+            <button id="ls-mode-recessed" type="button" class="${ls.mode === 'recessed' ? 'active' : ''}">Recessed</button>
+            <button id="ls-mode-flat" type="button" class="${ls.mode === 'flat' ? 'active' : ''}">Sticker</button>
           </div>
 
           <div class="adv-row">
@@ -2587,7 +2624,7 @@ class GridfinityStudioApp {
           </div>
 
           ${
-            ls.mode === 'embossed'
+            ls.mode === 'flush'
               ? `
             <div class="adv-row">
               <span class="adv-row-label">Label Contrast</span>
@@ -2640,9 +2677,13 @@ class GridfinityStudioApp {
       this.renderUI(false);
     };
 
-    card.querySelector('#ls-mode-embossed')?.addEventListener('click', () => {
-      if (this.state.labelStyle.mode === 'embossed') return;
-      updateLabelStyle(() => (this.state.labelStyle.mode = 'embossed'), '3D embossed labels');
+    card.querySelector('#ls-mode-flush')?.addEventListener('click', () => {
+      if (this.state.labelStyle.mode === 'flush') return;
+      updateLabelStyle(() => (this.state.labelStyle.mode = 'flush'), 'Flush AMS labels');
+    });
+    card.querySelector('#ls-mode-recessed')?.addEventListener('click', () => {
+      if (this.state.labelStyle.mode === 'recessed') return;
+      updateLabelStyle(() => (this.state.labelStyle.mode = 'recessed'), 'Recessed labels');
     });
     card.querySelector('#ls-mode-flat')?.addEventListener('click', () => {
       if (this.state.labelStyle.mode === 'flat') return;
@@ -3135,14 +3176,16 @@ class GridfinityStudioApp {
         shadowCells: buildShadowCells(bin, tx, ty, rotated),
       });
       if (labelMesh) {
+        const isFlushAms = this.state.labelStyle.mode === 'flush';
         items.push({
           id: `${id}:label`,
           binId: bin.id,
           mesh: isIdentity ? labelMesh : transformMesh(labelMesh, tx, ty, tz, rotated),
-          color: pickAutoLabelColor(bin.color),
+          color: isFlushAms ? pickAutoLabelColor(bin.color) : bin.color,
           selected: false,
           castShadow: false,
           pickable: true,
+          flushOverlay: isFlushAms,
         });
       }
     };

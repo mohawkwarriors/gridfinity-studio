@@ -1971,22 +1971,42 @@ input:focus-visible,
   font-weight: 400;
 }
 
-.label-side-seg {
+.label-diagram-row {
+  margin-top: 14px;
+  margin-bottom: 10px;
+}
+
+.label-diagram {
+  height: 76px;
+}
+
+.label-diagram .nd-edge.is-notched:not(.active)::after {
+  background: transparent;
+  border: 1.5px dashed #bfb5a5;
+  box-sizing: border-box;
+}
+
+.label-diagram .nd-center.active {
+  color: #a84a23;
+  background: rgba(168, 74, 35, 0.08);
+}
+
+.label-mode-seg {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 2px;
-  margin-top: 7px;
+  margin-top: 6px;
   padding: 2px;
   border-radius: 8px;
   background: #ece8e0;
   border: 1px solid #e2dcd2;
 }
 
-.label-side-seg button {
+.label-mode-seg button {
   border: none;
   background: transparent;
   height: 24px;
-  padding: 0 2px;
+  padding: 0 4px;
   border-radius: 6px;
   font-size: 10.5px;
   font-weight: 500;
@@ -1996,15 +2016,19 @@ input:focus-visible,
   transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
 
-.label-side-seg button:hover {
+.label-mode-seg button:hover {
   color: #1c1a17;
 }
 
-.label-side-seg button.active {
+.label-mode-seg button.active {
   background: #ffffff;
   color: #1c1a17;
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(58, 46, 34, 0.1);
+}
+
+.quiet-sub-seg.three-col {
+  grid-template-columns: repeat(3, 1fr);
 }
 
 /* Step 2 Bin Selector & Uniform Label Panel */
