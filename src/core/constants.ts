@@ -219,6 +219,22 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
   const id = overrides.id ?? `bin-${Math.random().toString(36).slice(2, 8)}`;
   const gridX = overrides.gridX ?? 2;
   const gridY = overrides.gridY ?? 2;
+  const explicitSides = overrides.floorScoopSides;
+  const hasExplicitSide = Boolean(
+    explicitSides &&
+    (explicitSides.north || explicitSides.south || explicitSides.east || explicitSides.west),
+  );
+  const floorScoop = overrides.floorScoop ?? hasExplicitSide;
+  const floorScoopSides = explicitSides
+    ? {
+        north: Boolean(explicitSides.north),
+        south: Boolean(explicitSides.south),
+        east: Boolean(explicitSides.east),
+        west: Boolean(explicitSides.west),
+      }
+    : floorScoop
+      ? { north: false, south: true, east: false, west: false }
+      : { north: false, south: false, east: false, west: false };
   return {
     id,
     name: overrides.name ?? `${gridX}×${gridY} Bin`,
@@ -231,7 +247,6 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
     notches: { north: false, south: false, east: false, west: false },
     dividersX: 1,
     dividersY: 1,
-    floorScoop: false,
     floorScoopFull: true,
     floorScoopRadius: 12,
     labelShelf: false,
@@ -243,5 +258,7 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
     drawerY: null,
     drawerLayer: 0,
     ...overrides,
+    floorScoop,
+    floorScoopSides,
   };
 }

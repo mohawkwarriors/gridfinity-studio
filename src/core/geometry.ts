@@ -1770,132 +1770,165 @@ export function generateBinMesh(
     }
   }
 
-  // 3. Front Floor Scoop (-Y wall clean circular quarter-fillet)
-  if (bin.floorScoop && bodyHeight - GF.FLOOR_Z > 5.5) {
-    const southRuns = straightRunsInfo.filter((s) => s.wall === 'south');
+  // 3. Multi-wall Floor Scoops (clean circular quarter-fillet on any chosen cardinal walls)
+  const activeScoopSides: NotchSides = !bin.floorScoop
+    ? { north: false, south: false, east: false, west: false }
+    : bin.floorScoopSides &&
+        (bin.floorScoopSides.north ||
+          bin.floorScoopSides.south ||
+          bin.floorScoopSides.east ||
+          bin.floorScoopSides.west)
+      ? bin.floorScoopSides
+      : { north: false, south: true, east: false, west: false };
+  const scoopWalls = (['south', 'north', 'east', 'west'] as const).filter((w) => activeScoopSides[w]);
+
+  if (scoopWalls.length > 0 && bodyHeight - GF.FLOOR_Z > 5.5) {
     const fullSpan = bin.floorScoopFull !== false;
     const availH = bodyHeight - GF.FLOOR_Z;
     const requestedR =
       typeof bin.floorScoopRadius === 'number' && Number.isFinite(bin.floorScoopRadius)
         ? Math.max(4, Math.min(18, bin.floorScoopRadius))
         : 12;
-    const maxByDepth = Math.min(18, (GF.PITCH - GF.CLEARANCE_XY - 2 * wallT) * 0.47);
+    const innerCellSpan = GF.PITCH - GF.CLEARANCE_XY - 2 * wallT;
+    const maxByDepthY = Math.min(18, innerCellSpan * (activeScoopSides.north && activeScoopSides.south ? 0.44 : 0.47));
+    const maxByDepthX = Math.min(18, innerCellSpan * (activeScoopSides.east && activeScoopSides.west ? 0.44 : 0.47));
 
-    southRuns.forEach((seg, sIdx) => {
-      if (seg.endCoord - seg.startCoord < 6.0) return;
-      const wallInnerY = -seg.fixedCoord + wallT;
+    let scoopCompIdx = 0;
 
-      // Respect bin height, any South wall finger notch, and any South label shelf so the fillet never collides
-      let maxRByHeight = availH - 2.0;
-      if (bin.notches.south) {
-        const midRim = rimHeightOnWall('south', (seg.startCoord + seg.endCoord) / 2, -seg.fixedCoord);
-        maxRByHeight = Math.min(maxRByHeight, midRim - GF.FLOOR_Z - 2.2);
+    for (const wall of scoopWalls) {
+      const isVerticalWall = wall === 'east' || wall === 'west';
+      const wSign: 1 | -1 = wall === 'north' || wall === 'east' ? 1 : -1;
+      const maxByDepth = isVerticalWall ? maxByDepthX : maxByDepthY;
+      const wallRuns = straightRunsInfo.filter((s) => s.wall === wall);
+
+      for (const seg of wallRuns) {
+        if (seg.endCoord - seg.startCoord < 6.0) continue;
+        const wallOuter = wSign * seg.fixedCoord;
+        const wallInner = wallOuter - wSign * wallT;
+        const dFilletCenter = wallInner - wSign * rInner;
+
+        // Respect bin height, any finger notch on this wall, and any label shelf on this segment
+        let maxRByHeight = availH - 2.0;
+        if (bin.notches[wall]) {
+          const midRim = rimHeightOnWall(wall, (seg.startCoord + seg.endCoord) / 2, wallOuter);
+          maxRByHeight = Math.min(maxRByHeight, midRim - GF.FLOOR_Z - 2.2);
+        }
+        const activeShelfEnv = shelfEnvelope as ShelfEnvelope | null;
+        if (activeShelfEnv && activeShelfEnv.wall === wall && activeShelfEnv.runKey === seg.key) {
+          maxRByHeight = Math.min(maxRByHeight, activeShelfEnv.zUnderShelf - GF.FLOOR_Z - 0.8);
+        }
+        const scoopR = Math.min(requestedR, maxByDepth, maxRByHeight);
+        if (scoopR < 3.0) continue;
+
+        const touchStart = fullSpan && seg.leftConvex;
+        const touchEnd = fullSpan && seg.rightConvex;
+
+        const uLo = touchStart ? seg.startCoord - rEmbed : seg.startCoord + (seg.leftConvex ? 1.5 : 0.4);
+        const uHi = touchEnd ? seg.endCoord + rEmbed : seg.endCoord - (seg.rightConvex ? 1.5 : 0.4);
+        const span = uHi - uLo;
+        if (span < 6.0) continue;
+
+        // Build sweep stations: smooth quarter-circle clustering in corners or cosine-tapered shoulders
+        const rawU: number[] = [];
+        const cornerSegs = 8;
+        const shoulderLen = Math.min(8.5, span * 0.26);
+        const shoulderSegs = 8;
+
+        if (touchStart) {
+          for (let i = 0; i <= cornerSegs; i++) {
+            const theta = (Math.PI / 2) * (1 - i / cornerSegs);
+            rawU.push(seg.startCoord - rEmbed * Math.sin(theta));
+          }
+        } else {
+          for (let i = 0; i <= shoulderSegs; i++) {
+            rawU.push(uLo + (shoulderLen * i) / shoulderSegs);
+          }
+        }
+
+        if (touchEnd) {
+          for (let i = 0; i <= cornerSegs; i++) {
+            const theta = (Math.PI / 2) * (i / cornerSegs);
+            rawU.push(seg.endCoord + rEmbed * Math.sin(theta));
+          }
+        } else {
+          for (let i = 0; i <= shoulderSegs; i++) {
+            rawU.push(uHi - shoulderLen + (shoulderLen * i) / shoulderSegs);
+          }
+        }
+
+        const us = dedupeSortedX(rawU);
+        const curveSegs = 20;
+        const zBot = GF.FLOOR_Z - embed;
+
+        const slices = us.map((u) => {
+          // Exact wall-hugging back coordinate (strictly inside rounded corner fillets)
+          let dBack = wallInner + wSign * wallEmbed;
+          if (touchStart && u < seg.startCoord) {
+            const du = Math.min(rEmbed, seg.startCoord - u);
+            dBack = dFilletCenter + wSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+          } else if (touchEnd && u > seg.endCoord) {
+            const du = Math.min(rEmbed, u - seg.endCoord);
+            dBack = dFilletCenter + wSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+          }
+
+          // Smooth cosine-bell radius taper on non-wall-touching ends so tips melt flush into the floor
+          let scale = 1.0;
+          if (!touchStart && u < uLo + shoulderLen) {
+            const frac = Math.max(0, Math.min(1, (u - uLo) / shoulderLen));
+            scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * frac)));
+          }
+          if (!touchEnd && u > uHi - shoulderLen) {
+            const frac = Math.max(0, Math.min(1, (uHi - u) / shoulderLen));
+            scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * frac)));
+          }
+
+          const localR = Math.max(0.45, scoopR * scale);
+          const dCenterRaw = wallInner - wSign * localR;
+          const dCenter = wSign < 0 ? Math.max(dBack + 0.5, dCenterRaw) : Math.min(dBack - 0.5, dCenterRaw);
+          const zCenter = GF.FLOOR_Z + localR;
+
+          // Gentle ~11° buried tangent runouts tuck the 90° solid closure strictly below the floor
+          // and inside the wall so zero sharp seam lines appear on the visible interior.
+          const runoutLen = Math.min(0.40, localR * 0.15);
+          const runoutDip = Math.min(0.08, localR * 0.04, embed * 0.35);
+          const dFrontRunout = dCenter - wSign * runoutLen;
+          const zFloorRunout = GF.FLOOR_Z - runoutDip;
+          const zTopRunout = zCenter + runoutLen;
+
+          const rawProfile: Array<[number, number]> = [
+            [dBack, zBot],
+            [dFrontRunout, zBot],
+            [dFrontRunout, zFloorRunout],
+          ];
+          let lastPd = dCenter;
+          for (let k = 0; k <= curveSegs; k++) {
+            const theta = (Math.PI / 2) * (k / curveSegs);
+            const pdRaw = dCenter + wSign * localR * Math.sin(theta);
+            const pd = wSign < 0 ? Math.max(dBack + 0.02, pdRaw) : Math.min(dBack - 0.02, pdRaw);
+            const pz = zCenter - localR * Math.cos(theta);
+            rawProfile.push([pd, pz]);
+            lastPd = pd;
+          }
+          const dWallRaw = lastPd + wSign * runoutDip;
+          const dWallRunout = wSign < 0 ? Math.max(dBack + 0.01, dWallRaw) : Math.min(dBack - 0.01, dWallRaw);
+          rawProfile.push([dWallRunout, zTopRunout]);
+          rawProfile.push([dBack, zTopRunout]);
+
+          // Strictly CCW winding in (d, z) while keeping vertex 0 at [dBack, zBot]
+          const profile = wSign < 0 ? rawProfile : [rawProfile[0], ...rawProfile.slice(1).reverse()];
+          return { u, profile };
+        });
+
+        builder.beginComponent(scoopCompIdx === 0 ? 'floor_scoop' : `floor_scoop_${scoopCompIdx}`);
+        if (isVerticalWall) {
+          builder.addLoftedXZ(slices.map(({ u, profile }) => ({ y: u, profileXZ: profile })));
+        } else {
+          builder.addLoftedYZ(slices.map(({ u, profile }) => ({ x: u, profileYZ: profile })));
+        }
+        builder.endComponent();
+        scoopCompIdx++;
       }
-      if (shelfEnvelope && shelfEnvelope.wall === 'south' && shelfEnvelope.runKey === seg.key) {
-        maxRByHeight = Math.min(maxRByHeight, shelfEnvelope.zUnderShelf - GF.FLOOR_Z - 0.8);
-      }
-      const scoopR = Math.min(requestedR, maxByDepth, maxRByHeight);
-      if (scoopR < 3.0) return;
-
-      const touchLeft = fullSpan && seg.leftConvex;
-      const touchRight = fullSpan && seg.rightConvex;
-
-      const xLo = touchLeft ? seg.startCoord - rEmbed : seg.startCoord + (seg.leftConvex ? 1.5 : 0.4);
-      const xHi = touchRight ? seg.endCoord + rEmbed : seg.endCoord - (seg.rightConvex ? 1.5 : 0.4);
-      const span = xHi - xLo;
-      if (span < 6.0) return;
-
-      // Build X sample stations: smooth quarter-circle clustering in corners or cosine-tapered shoulders
-      const rawX: number[] = [];
-      const cornerSegs = 8;
-      const shoulderLen = Math.min(8.5, span * 0.26);
-      const shoulderSegs = 8;
-
-      if (touchLeft) {
-        for (let i = 0; i <= cornerSegs; i++) {
-          const theta = (Math.PI / 2) * (1 - i / cornerSegs);
-          rawX.push(seg.startCoord - rEmbed * Math.sin(theta));
-        }
-      } else {
-        for (let i = 0; i <= shoulderSegs; i++) {
-          rawX.push(xLo + (shoulderLen * i) / shoulderSegs);
-        }
-      }
-
-      if (touchRight) {
-        for (let i = 0; i <= cornerSegs; i++) {
-          const theta = (Math.PI / 2) * (i / cornerSegs);
-          rawX.push(seg.endCoord + rEmbed * Math.sin(theta));
-        }
-      } else {
-        for (let i = 0; i <= shoulderSegs; i++) {
-          rawX.push(xHi - shoulderLen + (shoulderLen * i) / shoulderSegs);
-        }
-      }
-
-      const xs = dedupeSortedX(rawX);
-      const curveSegs = 20;
-      const zBot = GF.FLOOR_Z - embed;
-
-      const slices = xs.map((x) => {
-        // Compute exact wall-hugging back Y coordinate (strictly inside rounded corner fillets)
-        let yBack = wallInnerY - wallEmbed;
-        if (touchLeft && x < seg.startCoord) {
-          const dx = Math.min(rEmbed, seg.startCoord - x);
-          yBack = wallInnerY + rInner - Math.sqrt(Math.max(0, rEmbed * rEmbed - dx * dx));
-        } else if (touchRight && x > seg.endCoord) {
-          const dx = Math.min(rEmbed, x - seg.endCoord);
-          yBack = wallInnerY + rInner - Math.sqrt(Math.max(0, rEmbed * rEmbed - dx * dx));
-        }
-
-        // Smooth cosine-bell radius taper on non-wall-touching ends so tips melt flush into the floor
-        let scale = 1.0;
-        if (!touchLeft && x < xLo + shoulderLen) {
-          const u = Math.max(0, Math.min(1, (x - xLo) / shoulderLen));
-          scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * u)));
-        }
-        if (!touchRight && x > xHi - shoulderLen) {
-          const u = Math.max(0, Math.min(1, (xHi - x) / shoulderLen));
-          scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * u)));
-        }
-
-        const localR = Math.max(0.45, scoopR * scale);
-        const yCenter = Math.max(yBack + 0.5, wallInnerY + localR);
-        const zCenter = GF.FLOOR_Z + localR;
-
-        // Gentle ~11° buried tangent runouts tuck the 90° solid closure strictly below the floor
-        // and inside the front wall so zero sharp seam lines appear on the visible interior.
-        const runoutLen = Math.min(0.40, localR * 0.15);
-        const runoutDip = Math.min(0.08, localR * 0.04, embed * 0.35);
-        const yFrontRunout = yCenter + runoutLen;
-        const zFloorRunout = GF.FLOOR_Z - runoutDip;
-        const zTopRunout = zCenter + runoutLen;
-
-        // Closed CCW YZ profile (viewed from +X), strictly star-shaped from vertex 0 [yBack, zBot]
-        const profileYZ: Array<[number, number]> = [
-          [yBack, zBot],
-          [yFrontRunout, zBot],
-          [yFrontRunout, zFloorRunout],
-        ];
-        let lastPy = yCenter;
-        for (let k = 0; k <= curveSegs; k++) {
-          const theta = (Math.PI / 2) * (k / curveSegs);
-          const py = Math.max(yBack + 0.02, yCenter - localR * Math.sin(theta));
-          const pz = zCenter - localR * Math.cos(theta);
-          profileYZ.push([py, pz]);
-          lastPy = py;
-        }
-        const yWallRunout = Math.max(yBack + 0.01, lastPy - runoutDip);
-        profileYZ.push([yWallRunout, zTopRunout]);
-        profileYZ.push([yBack, zTopRunout]);
-
-        return { x, profileYZ };
-      });
-
-      builder.beginComponent(sIdx === 0 ? 'floor_scoop' : `floor_scoop_${sIdx}`);
-      builder.addLoftedYZ(slices);
-      builder.endComponent();
-    });
+    }
   }
 
   let mesh = builder.build();
@@ -2033,8 +2066,14 @@ export function getBinGeometryCacheKey(
   const labelPart = bin.labelShelf
     ? `ls1:${bin.labelSide}:${bin.labelSegmentKey ?? ''}:${trimmedLabel}:${ls.mode}:${ls.embossHeightMm}`
     : 'ls0';
-  const scoopPart = bin.floorScoop
-    ? `sc1:${bin.floorScoopFull ? 1 : 0}:${bin.floorScoopRadius}`
+  const sc = bin.floorScoop
+    ? bin.floorScoopSides &&
+      (bin.floorScoopSides.north || bin.floorScoopSides.south || bin.floorScoopSides.east || bin.floorScoopSides.west)
+      ? bin.floorScoopSides
+      : { north: false, south: true, east: false, west: false }
+    : null;
+  const scoopPart = sc
+    ? `sc2:${sc.north ? 'N' : ''}${sc.south ? 'S' : ''}${sc.east ? 'E' : ''}${sc.west ? 'W' : ''}:${bin.floorScoopFull ? 1 : 0}:${bin.floorScoopRadius}`
     : 'sc0';
   return [
     shapeCellsKey(bin),

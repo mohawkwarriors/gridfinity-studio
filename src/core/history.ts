@@ -28,6 +28,7 @@ export function cloneBin(bin: BinConfig): BinConfig {
     ...bin,
     cells: bin.cells ? bin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
     notches: { ...bin.notches },
+    floorScoopSides: { ...bin.floorScoopSides },
   };
 }
 

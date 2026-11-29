@@ -8,6 +8,12 @@ describe('Project State Sanitizer', () => {
     expect(fromNull.mode).toBe('single');
     expect(fromNull.bedPresetId).toBe('medium');
     expect(fromNull.bins.length).toBeGreaterThan(0);
+    expect(fromNull.singleBin.labelShelf).toBe(false);
+    expect(fromNull.singleBin.notches).toEqual({ north: false, south: false, east: false, west: false });
+    for (const b of fromNull.bins) {
+      expect(b.labelShelf).toBe(false);
+      expect(b.notches).toEqual({ north: false, south: false, east: false, west: false });
+    }
 
     const fromBroken = sanitizeProjectState({
       mode: 'unknown',
@@ -203,5 +209,35 @@ describe('Project State Sanitizer', () => {
     expect(clean.bins[1].drawerX).toBe(1);
     expect(clean.bins[1].drawerY).toBe(1);
     expect(clean.bins[1].labelSegmentKey).toBe('north:2,2-0,2');
+  });
+
+  it('migrates legacy floorScoop boolean to south wall and normalizes explicit floorScoopSides', () => {
+    const clean = sanitizeProjectState({
+      mode: 'multi',
+      singleBin: { gridX: 2, gridY: 2, floorScoop: true },
+      bins: [
+        {
+          id: 'scoop-ew',
+          gridX: 2,
+          gridY: 2,
+          floorScoop: true,
+          floorScoopSides: { north: false, south: false, east: true, west: true },
+        },
+        {
+          id: 'scoop-empty',
+          gridX: 2,
+          gridY: 2,
+          floorScoop: true,
+          floorScoopSides: { north: false, south: false, east: false, west: false },
+        },
+      ],
+    });
+
+    expect(clean.singleBin.floorScoop).toBe(true);
+    expect(clean.singleBin.floorScoopSides).toEqual({ north: false, south: true, east: false, west: false });
+    expect(clean.bins[0].floorScoop).toBe(true);
+    expect(clean.bins[0].floorScoopSides).toEqual({ north: false, south: false, east: true, west: true });
+    expect(clean.bins[1].floorScoop).toBe(false);
+    expect(clean.bins[1].floorScoopSides).toEqual({ north: false, south: false, east: false, west: false });
   });
 });

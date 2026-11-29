@@ -541,4 +541,47 @@ describe('Gridfinity Geometry Engine', () => {
       expect(cv.signedVolumeMm3, `${cv.name} outward winding`).toBeGreaterThan(0);
     }
   });
+
+  it('generates watertight outward-wound floor scoops on any chosen cardinal wall(s), 1x1 all-4-wall, tapered, and L-shapes', () => {
+    const cases = [
+      { name: 'north-only', bin: createDefaultBin({ gridX: 2, gridY: 2, floorScoopSides: { north: true, south: false, east: false, west: false } }), expectedComps: 1 },
+      { name: 'east-only', bin: createDefaultBin({ gridX: 3, gridY: 2, floorScoopSides: { north: false, south: false, east: true, west: false } }), expectedComps: 1 },
+      { name: 'west-only-tapered', bin: createDefaultBin({ gridX: 2, gridY: 3, floorScoopFull: false, floorScoopSides: { north: false, south: false, east: false, west: true } }), expectedComps: 1 },
+      { name: 'all-4-walls-1x1', bin: createDefaultBin({ gridX: 1, gridY: 1, floorScoopRadius: 18, floorScoopSides: { north: true, south: true, east: true, west: true } }), expectedComps: 4 },
+      {
+        name: 'all-4-walls-L-shape',
+        bin: createDefaultBin({
+          gridX: 3,
+          gridY: 3,
+          cells: [[0, 0], [1, 0], [2, 0], [0, 1], [0, 2]],
+          floorScoopSides: { north: true, south: true, east: true, west: true },
+          notches: { north: false, south: true, east: false, west: true },
+          labelShelf: true,
+          labelSide: 'east',
+          labelText: 'PARTS',
+        }),
+        expectedComps: 6,
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = generateBinMesh(tc.bin, 'trycer');
+      const rep = validateMesh(res.mesh);
+      expect(rep.isWatertight, `${tc.name} watertight`).toBe(true);
+      expect(rep.openEdges, `${tc.name} openEdges`).toBe(0);
+      expect(rep.nonManifoldEdges, `${tc.name} nonManifoldEdges`).toBe(0);
+      expect(rep.degenerateTriangles, `${tc.name} degenerateTriangles`).toBe(0);
+      expect(rep.signedVolumeMm3, `${tc.name} positive volume`).toBeGreaterThan(0);
+
+      const scoopComps = (rep.componentVolumes ?? []).filter((cv) => cv.name.startsWith('floor_scoop'));
+      expect(scoopComps.length, `${tc.name} scoop component count`).toBe(tc.expectedComps);
+      for (const cv of rep.componentVolumes ?? []) {
+        expect(cv.signedVolumeMm3, `${tc.name}:${cv.name} outward winding`).toBeGreaterThan(0);
+      }
+
+      // Bounds must remain strictly inside outer bin footprint
+      expect(rep.bounds.sizeX).toBeCloseTo(tc.bin.gridX * 42 - 0.5, 2);
+      expect(rep.bounds.sizeY).toBeCloseTo(tc.bin.gridY * 42 - 0.5, 2);
+    }
+  });
 });

@@ -1748,35 +1748,7 @@ input:focus-visible,
   line-height: 1.3;
 }
 
-/* Uniform Labels & Filament Swatches */
-.filament-swatch-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 9px;
-  flex-wrap: wrap;
-}
-
-.filament-swatch {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 0 1px rgba(28, 26, 23, 0.22);
-  padding: 0;
-  cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
-}
-
-.filament-swatch:hover {
-  transform: scale(1.1);
-}
-
-.filament-swatch.active {
-  box-shadow: 0 0 0 2px #1c1a17;
-  transform: scale(1.08);
-}
-
+/* Uniform Labels */
 .label-header-group {
   display: inline-flex;
   align-items: baseline;
@@ -1860,14 +1832,8 @@ input:focus-visible,
 
 .lm-seg:hover .lm-bar,
 .lm-seg:focus-visible .lm-bar,
-.nm-seg.sibling-hover .lm-bar {
+.lm-seg.sibling-hover .lm-bar {
   stroke: #a99f90;
-}
-
-.lm-seg.is-notched:not(.active) .lm-bar {
-  stroke: #c4baa9;
-  stroke-width: 5.5;
-  stroke-dasharray: 4 3.5;
 }
 
 .lm-seg.active .lm-bar {
@@ -1875,7 +1841,7 @@ input:focus-visible,
   filter: drop-shadow(0 1px 3px rgba(168, 74, 35, 0.35));
 }
 
-.nm-seg.active.sibling-hover .lm-bar {
+.lm-seg.active.sibling-hover .lm-bar {
   stroke: #8f3b19;
 }
 
@@ -1957,22 +1923,6 @@ input:focus-visible,
   font-size: 10px;
   color: #7c7469;
   text-align: center;
-}
-
-.inline-link-btn {
-  display: inline;
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: #8f3b19;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.inline-link-btn:hover {
-  color: #6b2b10;
 }
 
 /* Step 2 Bin Selector & Uniform Label Panel */
@@ -2518,11 +2468,6 @@ input:focus-visible,
     height: 36px;
     min-width: 48px;
     padding: 0 12px;
-  }
-
-  .filament-swatch {
-    width: 26px;
-    height: 26px;
   }
 
   .label-shape-map {

@@ -182,6 +182,20 @@ function sanitizeBin(
       ? matchedSeg.key
       : undefined;
 
+  const rawScoopBool = typeof obj.floorScoop === 'boolean' ? obj.floorScoop : fallback.floorScoop;
+  const rawScoopSides =
+    obj.floorScoopSides !== undefined
+      ? sanitizeNotches(obj.floorScoopSides)
+      : rawScoopBool
+        ? { north: false, south: true, east: false, west: false }
+        : { north: false, south: false, east: false, west: false };
+  const hasAnyScoopSide =
+    rawScoopSides.north || rawScoopSides.south || rawScoopSides.east || rawScoopSides.west;
+  const floorScoop = rawScoopBool && hasAnyScoopSide;
+  const floorScoopSides = floorScoop
+    ? rawScoopSides
+    : { north: false, south: false, east: false, west: false };
+
   return createDefaultBin({
     id,
     name: typeof obj.name === 'string' && obj.name.trim().length > 0 ? obj.name.trim().slice(0, 64) : `${gridX}×${gridY} Bin`,
@@ -198,7 +212,8 @@ function sanitizeBin(
     ),
     dividersX: clampInt(obj.dividersX, 1, 6, fallback.dividersX),
     dividersY: clampInt(obj.dividersY, 1, 6, fallback.dividersY),
-    floorScoop: typeof obj.floorScoop === 'boolean' ? obj.floorScoop : fallback.floorScoop,
+    floorScoop,
+    floorScoopSides,
     floorScoopFull: typeof obj.floorScoopFull === 'boolean' ? obj.floorScoopFull : fallback.floorScoopFull,
     floorScoopRadius: clampInt(obj.floorScoopRadius, 4, 18, fallback.floorScoopRadius),
     labelShelf: typeof obj.labelShelf === 'boolean' ? obj.labelShelf : fallback.labelShelf,
@@ -235,7 +250,8 @@ export function createInitialState(): ProjectState {
       gridY: 1,
       heightPreset: 'half',
       stackable: true,
-      notches: { north: true, south: true, east: false, west: false },
+      notches: { north: false, south: false, east: false, west: false },
+      labelShelf: false,
       color: FILAMENT_COLORS[1],
       drawerX: 2,
       drawerY: 0,
@@ -248,7 +264,8 @@ export function createInitialState(): ProjectState {
       gridY: 2,
       heightPreset: 'half',
       stackable: true,
-      notches: { north: false, south: true, east: false, west: false },
+      notches: { north: false, south: false, east: false, west: false },
+      labelShelf: false,
       dividersX: 2,
       dividersY: 1,
       floorScoop: true,

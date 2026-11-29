@@ -1,4 +1,4 @@
-import { FILAMENT_COLORS, GF, createDefaultBin } from './constants';
+import { GF, createDefaultBin, pickNextBinColor } from './constants';
 import {
   cellKey,
   describeBinShape,
@@ -396,6 +396,7 @@ export function optimizeDrawerLayout(
         dividersX: oddTurn ? bin.dividersY : bin.dividersX,
         dividersY: oddTurn ? bin.dividersX : bin.dividersY,
         notches: rotateNotchesByQuarterTurns(bin.notches, best.turns),
+        floorScoopSides: rotateNotchesByQuarterTurns(bin.floorScoopSides, best.turns),
         labelSide: nextLabelSide,
         labelSegmentKey: nextLabelSegKey,
         drawerX: best.x,
@@ -414,6 +415,7 @@ export function optimizeDrawerLayout(
         ...bin,
         cells: bin.cells ? bin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
         notches: { ...bin.notches },
+        floorScoopSides: { ...bin.floorScoopSides },
         drawerX: null,
         drawerY: null,
       };
@@ -520,6 +522,7 @@ export function autofillDrawerGrid(
         ...b,
         cells: b.cells ? b.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
         notches: { ...b.notches },
+        floorScoopSides: { ...b.floorScoopSides },
       };
       resultBins.push(copy);
       const binCells = getBinCells(copy);
@@ -549,19 +552,6 @@ export function autofillDrawerGrid(
         : Math.min(bedCap, 4);
   const strategyMaxArea =
     options.strategy === 'large' ? 16 : options.strategy === 'compact' ? 4 : 9;
-
-  const sizeColorMap = new Map<string, string>();
-  let nextColorIdx = resultBins.length;
-  const pickColorForSize = (w: number, h: number): string => {
-    const key = w >= h ? `${w}x${h}` : `${h}x${w}`;
-    let c = sizeColorMap.get(key);
-    if (!c) {
-      c = FILAMENT_COLORS[nextColorIdx % FILAMENT_COLORS.length];
-      nextColorIdx++;
-      sizeColorMap.set(key, c);
-    }
-    return c;
-  };
 
   let addedCount = 0;
 
@@ -620,7 +610,7 @@ export function autofillDrawerGrid(
           useCustomU: Boolean(options.useCustomU),
           customU: options.customU ?? (options.heightPreset === 'full' ? 6 : 3),
           stackable: options.stackable,
-          color: pickColorForSize(bestW, bestH),
+          color: pickNextBinColor(resultBins),
           drawerX: x,
           drawerY: y,
           drawerLayer: targetLayer,

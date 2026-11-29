@@ -100,7 +100,8 @@ export interface BinConfig {
   notches: NotchSides;     // Side finger-scoop cutouts (corners preserved)
   dividersX: number;       // 1..6 compartments along X (1 = no dividers)
   dividersY: number;       // 1..6 compartments along Y (1 = no dividers)
-  floorScoop: boolean;       // Curved front (-Y) circular quarter-fillet floor scoop
+  floorScoop: boolean;       // Curved circular quarter-fillet floor scoop enabled
+  floorScoopSides: NotchSides; // Which cardinal walls have a floor scoop
   floorScoopFull: boolean;   // True = wall-to-wall touching both ends; false = organically tapered inset
   floorScoopRadius: number;  // Circular fillet radius in mm (4..18, default 12; auto-clamped to bin height/notch)
   labelShelf: boolean;     // Overhanging full-width label tab (auto-skips if target wall is notched)
