@@ -155,4 +155,73 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
     // East/West notches rotated 90° CW become South/North notches on the long walls!
     expect(rotatedBin.notches).toEqual({ north: true, south: true, east: false, west: false });
   });
+
+  it('rotates labelSide & labelSegmentKey and preserves custom user names when optimizeDrawerLayout rotates a bin', () => {
+    const bins = [
+      createDefaultBin({ id: 'b1', gridX: 2, gridY: 2, drawerX: 0, drawerY: 0 }),
+      createDefaultBin({ id: 'b2', gridX: 2, gridY: 2, drawerX: 2, drawerY: 0 }),
+      createDefaultBin({
+        id: 'b3',
+        name: 'My Favorite Wrenches',
+        gridX: 1,
+        gridY: 4,
+        labelSide: 'east',
+        labelSegmentKey: 'east:1,0-1,4',
+        drawerX: null,
+        drawerY: null,
+      }),
+    ];
+    const opt = optimizeDrawerLayout(bins, 4, 3);
+    const rotated = opt.bins.find((b) => b.id === 'b3')!;
+    expect(rotated.gridX).toBe(4);
+    expect(rotated.gridY).toBe(1);
+    expect(rotated.name).toBe('My Favorite Wrenches');
+    expect(rotated.labelSide).toBe('south');
+    expect(rotated.labelSegmentKey).toBe('south:0,0-4,0');
+  });
+
+  it('never overlaps an existing Layer 2 bin during autofill even if one of its cells is unsupported', () => {
+    // Support map covers x=0..3, y=0..1 EXCEPT (0,0) (e.g., Layer 1 bin underneath became Full height)
+    const supportZMap = new Map<string, number>();
+    for (let y = 0; y < 2; y++) {
+      for (let x = 0; x < 4; x++) {
+        if (x === 0 && y === 0) continue;
+        supportZMap.set(`${x},${y}`, 31.1);
+      }
+    }
+    const existingL2 = [
+      createDefaultBin({
+        id: 'l2-existing',
+        gridX: 2,
+        gridY: 1,
+        drawerX: 0,
+        drawerY: 0,
+        drawerLayer: 1,
+        heightPreset: 'half',
+      }),
+    ];
+
+    const res = autofillDrawerGrid(existingL2, 4, 2, {
+      strategy: 'balanced',
+      replaceExisting: false,
+      maxBedUnits: 4,
+      heightPreset: 'half',
+      heightSystem: 'trycer',
+      stackable: true,
+      targetLayer: 1,
+      supportZMap,
+    });
+
+    // Cell (1,0) is occupied by existingL2 — NO newly added bin may overlap (1,0)!
+    const newBins = res.bins.filter((b) => b.id !== 'l2-existing');
+    for (const nb of newBins) {
+      for (let dy = 0; dy < nb.gridY; dy++) {
+        for (let dx = 0; dx < nb.gridX; dx++) {
+          const cx = nb.drawerX! + dx;
+          const cy = nb.drawerY! + dy;
+          expect(!(cx === 1 && cy === 0), 'must not overlap existing Layer 2 bin at (1,0)').toBe(true);
+        }
+      }
+    }
+  });
 });

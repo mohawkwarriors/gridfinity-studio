@@ -245,7 +245,9 @@ export function renderDrawerGrid(
     clearPreviewNodes();
     if (!isDrawing || strokeCells.length === 0) return;
 
-    const norm = normalizeShapeCells(strokeCells);
+    const previewCells = fillInteriorHoles(strokeCells);
+    const previewSet = new Set(previewCells.map(([x, y]) => cellKey(x, y)));
+    const norm = normalizeShapeCells(previewCells);
     const isCustom = norm.cells.length < norm.gridX * norm.gridY;
     const previewLabel = describeBinShape({
       gridX: norm.gridX,
@@ -255,13 +257,13 @@ export function renderDrawerGrid(
     const anchorLocal = pickLabelAnchorCell(norm.cells);
     const anchorAbsKey = cellKey(norm.minX + anchorLocal[0], norm.minY + anchorLocal[1]);
 
-    for (const [cx, cy] of strokeCells) {
+    for (const [cx, cy] of previewCells) {
       const el = document.createElement('div');
       el.className = 'drawer-drag-cell';
-      if (strokeSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
-      if (strokeSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
-      if (strokeSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
-      if (strokeSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
+      if (previewSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
+      if (previewSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
+      if (previewSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
+      if (previewSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
       el.style.gridColumn = String(cx + 1);
       el.style.gridRow = String(rows - cy);
       if (cellKey(cx, cy) === anchorAbsKey) {
@@ -520,6 +522,11 @@ export function renderDrawerGrid(
         const hasE = localSet.has(cellKey(cx + 1, cy));
         const hasW = localSet.has(cellKey(cx - 1, cy));
 
+        const longN = !hasN && ((hasW && !localSet.has(cellKey(cx - 1, cy + 1))) || (hasE && !localSet.has(cellKey(cx + 1, cy + 1))));
+        const longS = !hasS && ((hasW && !localSet.has(cellKey(cx - 1, cy - 1))) || (hasE && !localSet.has(cellKey(cx + 1, cy - 1))));
+        const longE = !hasE && ((hasN && !localSet.has(cellKey(cx + 1, cy + 1))) || (hasS && !localSet.has(cellKey(cx + 1, cy - 1))));
+        const longW = !hasW && ((hasN && !localSet.has(cellKey(cx - 1, cy + 1))) || (hasS && !localSet.has(cellKey(cx - 1, cy - 1))));
+
         const piece = document.createElement('button');
         piece.type = 'button';
         piece.className = 'drawer-bin-cell';
@@ -536,10 +543,10 @@ export function renderDrawerGrid(
         piece.title = `${cleanLabel ? `${cleanLabel} · ` : ''}${describeBinShape(bin)} · ${hTag}`;
 
         const notchHtml = [
-          !hasN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
-          !hasS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
-          !hasE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
-          !hasW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
+          longN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
+          longS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
+          longE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
+          longW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
         ].join('');
 
         const isAnchor = cellKey(cx, cy) === anchorKey;
@@ -548,7 +555,7 @@ export function renderDrawerGrid(
           ${isAnchor && hasUpperOverlay ? '<span class="tile-l2-pip" title="Has Layer 2 tray stacked above">L2</span>' : ''}
           ${
             isAnchor
-              ? `${safeLabelHtml}<span class="tile-size">${shapeTag}</span><span class="tile-meta">${hTag}</span>`
+              ? `${safeLabelHtml}<span class="tile-size">${shapeTag}</span><span class="tile-meta">${hTag}${bin.quantity > 1 ? ` ×${bin.quantity}` : ''}</span>`
               : ''
           }
         `;

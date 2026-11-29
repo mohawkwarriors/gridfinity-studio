@@ -203,7 +203,6 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoop: true,
       floorScoopFull: true,
       labelShelf: true,
-      labelShelfFull: true,
     });
     const fullRes = generateBinMesh(wallFull, 'trycer');
     const fullReport = validateMesh(fullRes.mesh);
@@ -235,7 +234,7 @@ describe('Gridfinity Geometry Engine', () => {
     expect(shelfSpan.minX).toBeLessThan(-innerSideX);
     expect(shelfSpan.maxX).toBeGreaterThan(innerSideX);
 
-    // Tapered Floor Scoop & Centered Tab Label Shelf stay watertight and strictly inset
+    // Tapered Floor Scoop & Label Shelf stay watertight and strictly inside outer bounds
     const taperedBin = createDefaultBin({
       gridX: 3,
       gridY: 2,
@@ -246,7 +245,6 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoopFull: false,
       floorScoopRadius: 10,
       labelShelf: true,
-      labelShelfFull: false,
     });
     const tapRes = generateBinMesh(taperedBin, 'trycer');
     const tapReport = validateMesh(tapRes.mesh);
@@ -369,6 +367,178 @@ describe('Gridfinity Geometry Engine', () => {
       expect(rep.isWatertight).toBe(true);
       expect(rep.openEdges).toBe(0);
       expect(rep.nonManifoldEdges).toBe(0);
+    }
+  });
+
+  it('emits interior dividers seated directly on integer cell seams (2x2 div2, 4x2 div2/4, and L-shapes) without vanishing', () => {
+    const bin2x2 = createDefaultBin({ gridX: 2, gridY: 2, dividersX: 2, dividersY: 2, labelShelf: false });
+    const res2x2 = generateBinMesh(bin2x2, 'trycer');
+    const rep2x2 = validateMesh(res2x2.mesh);
+    expect(rep2x2.isWatertight).toBe(true);
+    const comps2x2 = (res2x2.mesh.components ?? []).map((c) => c.name);
+    expect(comps2x2.some((n) => n.startsWith('divider_x'))).toBe(true);
+    expect(comps2x2.some((n) => n.startsWith('divider_y'))).toBe(true);
+
+    const bin4x2 = createDefaultBin({ gridX: 4, gridY: 2, dividersX: 4, dividersY: 2, labelShelf: false });
+    const res4x2 = generateBinMesh(bin4x2, 'trycer');
+    const rep4x2 = validateMesh(res4x2.mesh);
+    expect(rep4x2.isWatertight).toBe(true);
+    const xDivs = (res4x2.mesh.components ?? []).filter((c) => c.name.startsWith('divider_x'));
+    expect(xDivs.length).toBeGreaterThanOrEqual(3);
+
+    // L-shape with cell-seam divider stays strictly inside footprint and watertight
+    const lBin = createDefaultBin({
+      gridX: 3,
+      gridY: 3,
+      cells: [[0, 0], [1, 0], [2, 0], [0, 1], [0, 2]],
+      dividersX: 3,
+      dividersY: 3,
+      labelShelf: true,
+      labelText: 'PARTS',
+    });
+    const lRes = generateBinMesh(lBin, 'trycer');
+    const lRep = validateMesh(lRes.mesh);
+    expect(lRep.isWatertight).toBe(true);
+    expect(lRep.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
+    expect(lRep.bounds.sizeY).toBeCloseTo(3 * 42 - 0.5, 2);
+  });
+
+  it('auto-steps perpendicular dividers cleanly beneath the label shelf without floor gaps or shelf collision', () => {
+    const bin = createDefaultBin({
+      gridX: 2,
+      gridY: 2,
+      heightPreset: 'full',
+      dividersX: 2,
+      labelShelf: true,
+      labelSide: 'north',
+    });
+    const { mesh, metrics } = generateBinMesh(bin, 'trycer');
+    const report = validateMesh(mesh);
+    expect(report.isWatertight).toBe(true);
+
+    const shelfComp = mesh.components!.find((c) => c.name === 'label_shelf')!;
+    const divComps = mesh.components!.filter((c) => c.name.startsWith('divider_x'));
+    expect(shelfComp).toBeDefined();
+    expect(divComps.length).toBeGreaterThanOrEqual(2); // main tall span + stepped under-shelf span
+
+    let shelfMinY = Infinity;
+    let shelfMinZ = Infinity;
+    for (let i = shelfComp.indexStart; i < shelfComp.indexStart + shelfComp.indexCount; i++) {
+      const vi = mesh.indices[i] * 3;
+      if (mesh.positions[vi + 1] < shelfMinY) shelfMinY = mesh.positions[vi + 1];
+      if (mesh.positions[vi + 2] < shelfMinZ) shelfMinZ = mesh.positions[vi + 2];
+    }
+
+    // Check divider maxZ inside the shelf Y zone stays below the shelf underside (no collision!)
+    // while divider outside the shelf reaches full interior height!
+    let maxZUnderShelf = -Infinity;
+    let maxZOutsideShelf = -Infinity;
+    for (const comp of divComps) {
+      for (let i = comp.indexStart; i < comp.indexStart + comp.indexCount; i++) {
+        const vi = mesh.indices[i] * 3;
+        const y = mesh.positions[vi + 1];
+        const z = mesh.positions[vi + 2];
+        if (y > shelfMinY + 0.6) {
+          if (z > maxZUnderShelf) maxZUnderShelf = z;
+        } else if (y < shelfMinY - 1.0) {
+          if (z > maxZOutsideShelf) maxZOutsideShelf = z;
+        }
+      }
+    }
+    expect(maxZOutsideShelf).toBeGreaterThan(metrics.bodyHeight - 3.0);
+    expect(maxZUnderShelf).toBeGreaterThan(GF.FLOOR_Z + 10);
+    expect(maxZUnderShelf).toBeLessThanOrEqual(shelfMinZ + 0.15);
+  });
+
+  it('maintains positive stacking lip radial clearance across upper base bevel dz = 0.8..4.4 mm', () => {
+    const baseFootHalf = GF.PITCH / 2 - GF.CLEARANCE_XY / 2; // 20.75 mm
+    const upperFootInset = (dz: number): number => {
+      if (dz <= GF.FOOT_Z1) {
+        const t = dz / GF.FOOT_Z1;
+        return GF.FOOT_INSET_BOTTOM + t * (GF.FOOT_INSET_MID - GF.FOOT_INSET_BOTTOM);
+      }
+      if (dz <= GF.FOOT_Z2) {
+        return GF.FOOT_INSET_MID;
+      }
+      const t = Math.min(1, (dz - GF.FOOT_Z2) / (GF.FOOT_Z3 - GF.FOOT_Z2));
+      return GF.FOOT_INSET_MID + t * (GF.FOOT_INSET_TOP - GF.FOOT_INSET_MID);
+    };
+    const lowerLipInnerInset = (dz: number): number => {
+      // Measured inward from the outer bin wall (41.75 mm)
+      if (dz <= GF.LIP_VERT_BOTTOM_Z) {
+        return GF.LIP_SHELF_INSET;
+      }
+      if (dz <= GF.LIP_INNER_BEVEL_Z) {
+        return GF.LIP_INNER_BEVEL_INSET;
+      }
+      const t = Math.min(1, (dz - GF.LIP_INNER_BEVEL_Z) / (GF.LIP_HEIGHT - GF.LIP_INNER_BEVEL_Z));
+      return GF.LIP_INNER_BEVEL_INSET + t * (GF.LIP_TOP_FLAT - GF.LIP_INNER_BEVEL_INSET);
+    };
+
+    // Upper bin sits at z = bodyHeight + 0.1 mm (STACK_OVERLAP = 4.3, LIP_HEIGHT = 4.4 -> 0.1 mm vertical gap)
+    const seatZ = GF.LIP_HEIGHT - GF.STACK_OVERLAP; // 0.1 mm
+    for (const dz of [0.8, 1.5, 2.5, 3.0, 3.5, 4.0, 4.3, 4.4]) {
+      const upperRadius = baseFootHalf - upperFootInset(dz - seatZ);
+      const lipInnerRadius = baseFootHalf - lowerLipInnerInset(dz);
+      expect(lipInnerRadius - upperRadius, `clearance at dz=${dz}`).toBeGreaterThan(0.04);
+    }
+  });
+
+  it('protects Floor Scoop from overshooting shallow 2U notched walls and from colliding with South Label Shelf', () => {
+    const shallowNotched = createDefaultBin({
+      gridX: 2,
+      gridY: 2,
+      useCustomU: true,
+      customU: 2,
+      notches: { north: false, south: true, east: false, west: false },
+      floorScoop: true,
+      floorScoopRadius: 18,
+    });
+    const shallowRes = generateBinMesh(shallowNotched, 'standard');
+    const shallowRep = validateMesh(shallowRes.mesh);
+    expect(shallowRep.isWatertight).toBe(true);
+    expect(shallowRep.bounds.maxZ).toBeLessThanOrEqual(shallowRes.metrics.totalHeight + 0.02);
+
+    const southLabelAndScoop = createDefaultBin({
+      gridX: 2,
+      gridY: 2,
+      heightPreset: 'half',
+      labelShelf: true,
+      labelSide: 'south',
+      labelText: 'FRONT',
+      floorScoop: true,
+      floorScoopRadius: 18,
+    });
+    const southRes = generateBinMesh(southLabelAndScoop, 'trycer');
+    const southRep = validateMesh(southRes.mesh);
+    expect(southRep.isWatertight).toBe(true);
+    for (const cv of southRep.componentVolumes ?? []) {
+      expect(cv.signedVolumeMm3, `${cv.name} positive volume`).toBeGreaterThan(0);
+    }
+  });
+
+  it('sanitizes holed, disconnected, and out-of-bounds polyomino cell arrays cleanly without throwing', () => {
+    // 3x3 ring with center hole [1,1] missing + disconnected island at [6,6] + out-of-bounds [9,9]
+    const dirtyBin = createDefaultBin({
+      gridX: 3,
+      gridY: 3,
+      cells: [
+        [0, 0], [1, 0], [2, 0],
+        [0, 1],         [2, 1],
+        [0, 2], [1, 2], [2, 2],
+        [6, 6], [9, 9],
+      ],
+      labelShelf: true,
+      labelText: 'RING',
+      floorScoop: true,
+      dividersX: 2,
+    });
+    const res = generateBinMesh(dirtyBin, 'trycer');
+    const rep = validateMesh(res.mesh);
+    expect(rep.isWatertight).toBe(true);
+    expect(rep.signedVolumeMm3).toBeGreaterThan(0);
+    for (const cv of rep.componentVolumes ?? []) {
+      expect(cv.signedVolumeMm3, `${cv.name} outward winding`).toBeGreaterThan(0);
     }
   });
 });

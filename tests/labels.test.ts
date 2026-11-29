@@ -7,7 +7,13 @@ import {
   pickAutoLabelColor,
 } from '../src/core/labelEngine';
 import { validateMesh } from '../src/core/meshValidator';
-import { getLabelShelfWall, rotateLabelSideCW } from '../src/core/shapeUtils';
+import {
+  getBinPerimeterRuns,
+  getLabelShelfWall,
+  resolveLabelShelfSegment,
+  rotateLabelSegmentKeyCW,
+  rotateLabelSideCW,
+} from '../src/core/shapeUtils';
 
 describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
   it('generates watertight 3D embossed lettering within stacking clearance on Full, Half, 3U, and L-shaped bins', () => {
@@ -18,7 +24,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
         heightPreset: 'full',
         stackable: true,
         labelShelf: true,
-        labelShelfFull: true,
         labelText: 'M3 BOLTS',
       }),
       createDefaultBin({
@@ -27,7 +32,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
         heightPreset: 'half',
         stackable: false,
         labelShelf: true,
-        labelShelfFull: false,
         labelText: 'HEX BITS 1/4"',
       }),
       createDefaultBin({
@@ -36,7 +40,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
         heightPreset: 'half',
         stackable: true,
         labelShelf: true,
-        labelShelfFull: true,
         labelText: 'AA BATTERIES',
       }),
       // Custom L-shape bin with multiple runs
@@ -47,7 +50,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
         heightPreset: 'full',
         stackable: true,
         labelShelf: true,
-        labelShelfFull: true,
         labelText: 'SOCKETS',
       }),
     ];
@@ -97,7 +99,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       stackable: true,
       notches: { north: true, south: true, east: false, west: false },
       labelShelf: true,
-      labelShelfFull: true,
       labelText: 'PENCILS',
     });
     const wideRes = generateBinMesh(wide4x1, 'trycer', DEFAULT_LABEL_STYLE);
@@ -118,7 +119,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
     expect(minX).toBeGreaterThan(outerHalfX - GF.WALL_THICKNESS - GF.LABEL_SHELF_DEPTH - 4.0);
 
     // Printable label width uses the short side (1u for both 4x1 and 1x4!)
-    const tall1x4 = createDefaultBin({ gridX: 1, gridY: 4, labelShelfFull: true });
+    const tall1x4 = createDefaultBin({ gridX: 1, gridY: 4 });
     expect(computePrintableLabelWidthMm(wide4x1)).toBeCloseTo(computePrintableLabelWidthMm(tall1x4), 4);
 
     // Auto Black/White label color contrasts with every bin swatch
@@ -128,7 +129,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
     expect(pickAutoLabelColor('#54575c')).toBe('#FFFFFF');
   });
 
-  it('skips 3D embossing when labelStyle.mode is flat or the short label wall is notched', () => {
+  it('skips 3D label glyphs when labelText is empty or the short label wall is notched', () => {
     const bin = createDefaultBin({
       gridX: 2,
       gridY: 2,
@@ -136,9 +137,9 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       labelText: 'SCREWS',
     });
 
-    const flatRes = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'flat' });
-    const flatGlyphs = (flatRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_glyph_'));
-    expect(flatGlyphs.length).toBe(0);
+    const blankRes = generateBinMesh({ ...bin, labelText: '' }, 'trycer', DEFAULT_LABEL_STYLE);
+    const blankGlyphs = (blankRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_glyph_'));
+    expect(blankGlyphs.length).toBe(0);
 
     const notchedRes = generateBinMesh(
       { ...bin, notches: { north: true, south: false, east: false, west: false } },
@@ -176,7 +177,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
         heightPreset: 'full',
         stackable: true,
         labelShelf: true,
-        labelShelfFull: true,
         labelSide: side,
         labelText: 'M4 NUTS',
       });
@@ -197,6 +197,18 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       expect(recessedReport.nonManifoldEdges, `${side} recessed nonManifoldEdges`).toBe(0);
       expect(recessedReport.degenerateTriangles, `${side} recessed degenerateTriangles`).toBe(0);
       expect(recessedReport.signedVolumeMm3, `${side} recessed positive signed volume`).toBeGreaterThan(0);
+
+      // Verify the recessed pocket floor actually drops across the middle of the shelf (never burying text!)
+      const recShelf = recessedRes.mesh.components!.find((c) => c.name === 'label_shelf')!;
+      const expectedPocketZ = recessedRes.metrics.bodyHeight - GF.LABEL_POCKET_DEPTH;
+      let midPocketFloorVerts = 0;
+      for (let i = recShelf.indexStart; i < recShelf.indexStart + recShelf.indexCount; i++) {
+        const vi = recessedRes.mesh.indices[i] * 3;
+        const alongCoord = side === 'east' || side === 'west' ? recessedRes.mesh.positions[vi + 1] : recessedRes.mesh.positions[vi];
+        const z = recessedRes.mesh.positions[vi + 2];
+        if (Math.abs(alongCoord) < 25 && Math.abs(z - expectedPocketZ) < 0.02) midPocketFloorVerts++;
+      }
+      expect(midPocketFloorVerts, `${side} mid-shelf recessed pocket floor vertices`).toBeGreaterThan(0);
 
       const shelfComp = mesh.components!.find((c) => c.name === 'label_shelf')!;
       const glyphComps = mesh.components!.filter((c) => c.name.startsWith('label_glyph_'));
@@ -235,10 +247,10 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
 
     // Printable strip width switches cleanly between long wall (north/south) and short wall (east/west) on a 4x1 bin
     const longWidth = computePrintableLabelWidthMm(
-      createDefaultBin({ gridX: 4, gridY: 1, labelSide: 'north', labelShelfFull: true }),
+      createDefaultBin({ gridX: 4, gridY: 1, labelSide: 'north' }),
     );
     const shortWidth = computePrintableLabelWidthMm(
-      createDefaultBin({ gridX: 4, gridY: 1, labelSide: 'west', labelShelfFull: true }),
+      createDefaultBin({ gridX: 4, gridY: 1, labelSide: 'west' }),
     );
     expect(longWidth).toBeGreaterThan(shortWidth + 100);
 
@@ -248,5 +260,114 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
     expect(rotateLabelSideCW('east')).toBe('south');
     expect(rotateLabelSideCW('south')).toBe('west');
     expect(rotateLabelSideCW('west')).toBe('north');
+  });
+
+  it('places only ONE label shelf on complex multi-segment shapes and lets users target any individual portion', () => {
+    // 7-cell 3x3 stepped shape with two distinct East segments (a 2u main wall and a 1u protruding tab)
+    const steppedCells: Array<[number, number]> = [
+      [0, 0], [1, 0],
+      [0, 1], [1, 1], [2, 1],
+      [0, 2], [1, 2],
+    ];
+    const baseBin = createDefaultBin({
+      gridX: 3,
+      gridY: 3,
+      cells: steppedCells,
+      heightPreset: 'full',
+      stackable: true,
+      labelShelf: true,
+      labelSide: 'east',
+      labelText: 'M3',
+    });
+
+    const runs = getBinPerimeterRuns(baseBin);
+    const eastRuns = runs.filter((r) => r.wall === 'east');
+    expect(eastRuns.length).toBeGreaterThanOrEqual(2);
+    const tabEast = eastRuns.find((r) => r.startGridV[0] === 3 && r.unitLen === 1)!;
+    const innerEast = eastRuns.find((r) => r.startGridV[0] === 2)!;
+    expect(tabEast).toBeDefined();
+    expect(innerEast).toBeDefined();
+
+    // Selecting the tab East segment emits strictly 1 label_shelf (never duplicates on other East segments!)
+    const tabBin = { ...baseBin, labelSegmentKey: tabEast.key };
+    expect(resolveLabelShelfSegment(tabBin)?.key).toBe(tabEast.key);
+    const tabRes = generateBinMesh(tabBin, 'trycer', DEFAULT_LABEL_STYLE);
+    const tabShelves = (tabRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_shelf'));
+    expect(tabShelves).toHaveLength(1);
+    expect(validateMesh(tabRes.mesh).isWatertight).toBe(true);
+    expect(validateMesh(tabRes.mesh).degenerateTriangles).toBe(0);
+
+    // Switching to another East segment moves the single shelf cleanly to that portion
+    const innerBin = { ...baseBin, labelSegmentKey: innerEast.key };
+    expect(resolveLabelShelfSegment(innerBin)?.key).toBe(innerEast.key);
+    const innerRes = generateBinMesh(innerBin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'recessed' });
+    const innerShelves = (innerRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_shelf'));
+    expect(innerShelves).toHaveLength(1);
+    expect(validateMesh(innerRes.mesh).isWatertight).toBe(true);
+    expect(validateMesh(innerRes.mesh).degenerateTriangles).toBe(0);
+
+    // 1u tab East segment is NOT suppressed when East side notches exist elsewhere
+    const notchedTabRes = generateBinMesh(
+      { ...tabBin, notches: { north: false, south: false, east: true, west: false } },
+      'trycer',
+      DEFAULT_LABEL_STYLE,
+    );
+    expect(notchedTabRes.metrics.labelShelfSuppressed).toBe(false);
+
+    // Rotating 90° CW maps labelSegmentKey onto the rotated South tab segment
+    const rotatedKey = rotateLabelSegmentKeyCW(tabEast.key, 3);
+    expect(rotatedKey).toBe('south:1,0-2,0');
+  });
+
+  it('handles 24-char labels, Unicode symbols (×/—), 2U height suppression, adjacent notched walls, and wide 7u SVG pages', () => {
+    // 24-char string + Unicode × on a narrow 1u bin stays strictly inside outer walls and watertight
+    const long1u = createDefaultBin({
+      gridX: 1,
+      gridY: 1,
+      heightPreset: 'half',
+      labelShelf: true,
+      labelText: 'M3×10 STAINLESS BOLTS 24',
+    });
+    const longRes = generateBinMesh(long1u, 'trycer', DEFAULT_LABEL_STYLE);
+    const longRep = validateMesh(longRes.mesh);
+    expect(longRep.isWatertight).toBe(true);
+    expect(longRep.bounds.sizeX).toBeCloseTo(42 - 0.5, 2);
+    expect(longRep.bounds.sizeY).toBeCloseTo(42 - 0.5, 2);
+
+    // 2U Standard bin is too shallow for a label shelf and reports labelShelfSuppressed === true
+    const shallow2U = createDefaultBin({
+      gridX: 2,
+      gridY: 2,
+      useCustomU: true,
+      customU: 2,
+      labelShelf: true,
+      labelText: 'SHALLOW',
+    });
+    const shallowRes = generateBinMesh(shallow2U, 'standard', DEFAULT_LABEL_STYLE);
+    expect(shallowRes.metrics.labelShelfSuppressed).toBe(true);
+    expect(validateMesh(shallowRes.mesh).isWatertight).toBe(true);
+
+    // Adjacent notched North & South walls do not produce floating corners on an East label shelf
+    const adjNotch = createDefaultBin({
+      gridX: 3,
+      gridY: 2,
+      heightPreset: 'full',
+      notches: { north: true, south: true, east: false, west: false },
+      labelShelf: true,
+      labelSide: 'east',
+      labelText: 'WRENCHES',
+    });
+    const adjRes = generateBinMesh(adjNotch, 'trycer', DEFAULT_LABEL_STYLE);
+    const adjRep = validateMesh(adjRes.mesh);
+    expect(adjRep.isWatertight).toBe(true);
+    expect(adjRep.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
+    expect(adjRep.bounds.sizeY).toBeCloseTo(2 * 42 - 0.5, 2);
+
+    // Wide 7u bin dynamically expands the SVG page width instead of clipping the strip
+    const wide7u = createDefaultBin({ gridX: 7, gridY: 1, labelSide: 'north', labelText: 'LONG SCREWDRIVERS' });
+    const { svg } = generateLabelSheetSvg([wide7u], DEFAULT_LABEL_STYLE);
+    const widthMatch = svg.match(/width="(\d+(?:\.\d+)?)mm"/);
+    expect(widthMatch).not.toBeNull();
+    expect(Number(widthMatch![1])).toBeGreaterThan(280);
   });
 });

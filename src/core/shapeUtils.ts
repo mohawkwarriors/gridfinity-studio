@@ -131,6 +131,71 @@ export function fillInteriorHoles(rawCells: CellCoord[]): CellCoord[] {
 }
 
 /**
+ * Keeps only the largest 4-connected component of a cell list so disconnected
+ * imports or clipped shapes always produce a single valid polyomino.
+ */
+export function keepLargestConnected4(rawCells: CellCoord[]): CellCoord[] {
+  const norm = normalizeShapeCells(rawCells);
+  if (norm.cells.length <= 1) {
+    return norm.cells.map(([x, y]): CellCoord => [x + norm.minX, y + norm.minY]);
+  }
+  const set = new Set(norm.cells.map(([x, y]) => cellKey(x, y)));
+  const visited = new Set<string>();
+  const dirs: CellCoord[] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  let bestComp: CellCoord[] = [];
+  for (const start of norm.cells) {
+    const sk = cellKey(start[0], start[1]);
+    if (visited.has(sk)) continue;
+    const comp: CellCoord[] = [];
+    const queue: CellCoord[] = [start];
+    visited.add(sk);
+    while (queue.length > 0) {
+      const [cx, cy] = queue.shift()!;
+      comp.push([cx, cy]);
+      for (const [dx, dy] of dirs) {
+        const nk = cellKey(cx + dx, cy + dy);
+        if (set.has(nk) && !visited.has(nk)) {
+          visited.add(nk);
+          queue.push([cx + dx, cy + dy]);
+        }
+      }
+    }
+    if (comp.length > bestComp.length) {
+      bestComp = comp;
+    }
+  }
+  return bestComp.map(([x, y]): CellCoord => [x + norm.minX, y + norm.minY]);
+}
+
+/**
+ * Canonical polyomino sanitizer shared by geometry, UI perimeter maps, and state import:
+ * normalizes, clips to maxUnits × maxUnits BEFORE hole-filling, retains the largest
+ * 4-connected component, and fills any enclosed interior holes so the boundary is
+ * guaranteed to be one simple closed loop with zero pinch vertices.
+ */
+export function sanitizePolyominoCells(
+  rawCells: CellCoord[],
+  maxUnits = 7,
+): { cells: CellCoord[]; gridX: number; gridY: number } {
+  const initial = normalizeShapeCells(rawCells);
+  const clipped = initial.cells.filter(([x, y]) => x >= 0 && x < maxUnits && y >= 0 && y < maxUnits);
+  const connected = keepLargestConnected4(clipped.length > 0 ? clipped : [[0, 0]]);
+  const filled = fillInteriorHoles(connected);
+  const finalNorm = normalizeShapeCells(filled);
+  return {
+    cells: finalNorm.cells,
+    gridX: Math.max(1, Math.min(maxUnits, finalNorm.gridX)),
+    gridY: Math.max(1, Math.min(maxUnits, finalNorm.gridY)),
+  };
+}
+
+/**
  * Returns the local occupied cells `[cx, cy]` of any bin (rectangle or custom polyomino).
  */
 export function getBinCells(bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'>): CellCoord[] {
@@ -434,5 +499,180 @@ export function rotateLabelSideCW(side: LabelSide | undefined): LabelSide {
       return 'auto';
   }
 }
+
+export interface BinWallSegment {
+  /** Deterministic key for this straight perimeter run, e.g. "east:3,1-3,2" */
+  key: string;
+  wall: LabelWall;
+  startGridV: [number, number];
+  endGridV: [number, number];
+  unitLen: number;
+}
+
+/**
+ * Traces the exact CCW outer perimeter of a bin (rectangular or custom polyomino)
+ * and merges collinear unit edges into maximal straight exterior wall segments.
+ */
+export function getBinPerimeterRuns(
+  bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'>,
+): BinWallSegment[] {
+  let cells: CellCoord[];
+  let gridX: number;
+  let gridY: number;
+
+  if (isCustomShapeBin(bin)) {
+    const clean = sanitizePolyominoCells(getBinCells(bin), 7);
+    cells = clean.cells;
+    gridX = clean.gridX;
+    gridY = clean.gridY;
+  } else {
+    gridX = Math.max(1, Math.min(7, Math.round(bin.gridX)));
+    gridY = Math.max(1, Math.min(7, Math.round(bin.gridY)));
+    cells = [];
+    for (let gy = 0; gy < gridY; gy++) {
+      for (let gx = 0; gx < gridX; gx++) cells.push([gx, gy]);
+    }
+  }
+
+  const cellSet = new Set(cells.map(([x, y]) => cellKey(x, y)));
+  const has = (gx: number, gy: number) => cellSet.has(cellKey(gx, gy));
+
+  type UnitEdge = { from: [number, number]; to: [number, number]; wall: LabelWall };
+  const edgeByStart = new Map<string, UnitEdge>();
+  let firstEdge: UnitEdge | null = null;
+  const vKey = (x: number, y: number) => `${x},${y}`;
+
+  for (const [gx, gy] of cells) {
+    if (!has(gx, gy - 1)) {
+      const e: UnitEdge = { from: [gx, gy], to: [gx + 1, gy], wall: 'south' };
+      edgeByStart.set(vKey(e.from[0], e.from[1]), e);
+      if (!firstEdge) firstEdge = e;
+    }
+    if (!has(gx + 1, gy)) {
+      const e: UnitEdge = { from: [gx + 1, gy], to: [gx + 1, gy + 1], wall: 'east' };
+      edgeByStart.set(vKey(e.from[0], e.from[1]), e);
+      if (!firstEdge) firstEdge = e;
+    }
+    if (!has(gx, gy + 1)) {
+      const e: UnitEdge = { from: [gx + 1, gy + 1], to: [gx, gy + 1], wall: 'north' };
+      edgeByStart.set(vKey(e.from[0], e.from[1]), e);
+      if (!firstEdge) firstEdge = e;
+    }
+    if (!has(gx - 1, gy)) {
+      const e: UnitEdge = { from: [gx, gy + 1], to: [gx, gy], wall: 'west' };
+      edgeByStart.set(vKey(e.from[0], e.from[1]), e);
+      if (!firstEdge) firstEdge = e;
+    }
+  }
+
+  if (!firstEdge) return [];
+
+  const ordered: UnitEdge[] = [];
+  let curr: UnitEdge | undefined = firstEdge;
+  const maxSteps = edgeByStart.size + 2;
+  while (curr && ordered.length < maxSteps) {
+    ordered.push(curr);
+    const next = edgeByStart.get(vKey(curr.to[0], curr.to[1]));
+    if (!next || next === firstEdge) break;
+    curr = next;
+  }
+
+  let startOffset = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    const prev = ordered[(i - 1 + ordered.length) % ordered.length];
+    if (ordered[i].wall !== prev.wall) {
+      startOffset = i;
+      break;
+    }
+  }
+  const rotated = [...ordered.slice(startOffset), ...ordered.slice(0, startOffset)];
+
+  const runs: Array<{ wall: LabelWall; startGridV: [number, number]; endGridV: [number, number]; unitLen: number }> = [];
+  for (const edge of rotated) {
+    const last = runs[runs.length - 1];
+    if (last && last.wall === edge.wall) {
+      last.endGridV = edge.to;
+      last.unitLen += 1;
+    } else {
+      runs.push({
+        wall: edge.wall,
+        startGridV: edge.from,
+        endGridV: edge.to,
+        unitLen: 1,
+      });
+    }
+  }
+
+  return runs.map((r) => ({
+    ...r,
+    key: `${r.wall}:${r.startGridV[0]},${r.startGridV[1]}-${r.endGridV[0]},${r.endGridV[1]}`,
+  }));
+}
+
+/**
+ * Resolves the SINGLE exterior wall segment that carries the bin's label shelf.
+ * - If `bin.labelSegmentKey` matches a valid segment on the current footprint, uses that exact segment.
+ * - Otherwise picks the single widest segment on `getLabelShelfWall(bin)` (tie-breaking by outermost position).
+ */
+export function resolveLabelShelfSegment(
+  bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'> & { labelSide?: LabelSide; labelSegmentKey?: string },
+): BinWallSegment | null {
+  const runs = getBinPerimeterRuns(bin);
+  if (runs.length === 0) return null;
+
+  if (bin.labelSegmentKey) {
+    const exact = runs.find((r) => r.key === bin.labelSegmentKey);
+    if (exact && (!bin.labelSide || bin.labelSide === 'auto' || exact.wall === bin.labelSide)) {
+      return exact;
+    }
+  }
+
+  const targetWall = getLabelShelfWall(bin);
+  const candidates = runs.filter((r) => r.wall === targetWall);
+  const pool = candidates.length > 0 ? candidates : runs;
+
+  const outwardCoord = (s: BinWallSegment): number => {
+    if (s.wall === 'north') return s.startGridV[1];
+    if (s.wall === 'south') return -s.startGridV[1];
+    if (s.wall === 'east') return s.startGridV[0];
+    return -s.startGridV[0];
+  };
+
+  let best = pool[0];
+  for (let i = 1; i < pool.length; i++) {
+    const c = pool[i];
+    if (
+      c.unitLen > best.unitLen ||
+      (c.unitLen === best.unitLen && outwardCoord(c) > outwardCoord(best))
+    ) {
+      best = c;
+    }
+  }
+  return best;
+}
+
+/**
+ * Rotates a `labelSegmentKey` 90° clockwise matching `rotateCellsCW((x, y) => [y, prevGridX - 1 - x])`.
+ */
+export function rotateLabelSegmentKeyCW(
+  key: string | undefined,
+  prevGridX: number,
+): string | undefined {
+  if (!key) return undefined;
+  const m = /^(north|south|east|west):(\d+),(\d+)-(\d+),(\d+)$/.exec(key);
+  if (!m) return undefined;
+  const nextWall = rotateLabelSideCW(m[1] as LabelWall);
+  if (nextWall === 'auto') return undefined;
+  const x0 = Number(m[2]);
+  const y0 = Number(m[3]);
+  const x1 = Number(m[4]);
+  const y1 = Number(m[5]);
+  const rx0 = y0;
+  const ry0 = prevGridX - x0;
+  const rx1 = y1;
+  const ry1 = prevGridX - x1;
+  return `${nextWall}:${rx0},${ry0}-${rx1},${ry1}`;
+}
+
 
 

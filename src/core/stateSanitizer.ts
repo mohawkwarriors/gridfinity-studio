@@ -7,7 +7,11 @@ import {
   createDefaultBin,
 } from './constants';
 import { MAX_DRAWER_CELLS, computeDrawerFit } from './drawerOptimizer';
-import { clampNotchesForBin, fillInteriorHoles, isConnected4, normalizeShapeCells } from './shapeUtils';
+import {
+  clampNotchesForBin,
+  getBinPerimeterRuns,
+  sanitizePolyominoCells,
+} from './shapeUtils';
 import type {
   AppMode,
   AutofillStrategy,
@@ -75,14 +79,9 @@ function sanitizeLabelStyle(raw: unknown): LabelStyleConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_LABEL_STYLE };
   const obj = raw as Partial<LabelStyleConfig>;
   return {
-    mode: obj.mode === 'flat' ? 'flat' : obj.mode === 'recessed' ? 'recessed' : 'flush',
-    align: obj.align === 'left' ? 'left' : 'center',
-    fontSizeMm: clampFloat(obj.fontSizeMm, 4.0, 7.0, DEFAULT_LABEL_STYLE.fontSizeMm),
+    // Legacy 'flat' (removed Sticker mode) coerces cleanly to 'flush'
+    mode: obj.mode === 'recessed' ? 'recessed' : 'flush',
     embossHeightMm: clampFloat(obj.embossHeightMm, 0.3, 0.5, DEFAULT_LABEL_STYLE.embossHeightMm),
-    shelfFull: typeof obj.shelfFull === 'boolean' ? obj.shelfFull : DEFAULT_LABEL_STYLE.shelfFull,
-    amsMultiColor:
-      typeof obj.amsMultiColor === 'boolean' ? obj.amsMultiColor : DEFAULT_LABEL_STYLE.amsMultiColor,
-    amsLabelColor: sanitizeColor(obj.amsLabelColor, DEFAULT_LABEL_STYLE.amsLabelColor).toUpperCase(),
   };
 }
 
@@ -107,21 +106,23 @@ function sanitizeCells(raw: unknown): { cells?: CellCoord[]; gridX?: number; gri
     parsed.push([Math.round(x), Math.round(y)]);
   }
   if (parsed.length === 0) return {};
-  const norm = normalizeShapeCells(parsed);
-  if (norm.gridX > 7 || norm.gridY > 7) return {};
-  if (!isConnected4(norm.cells)) return {};
-  const filled = normalizeShapeCells(fillInteriorHoles(norm.cells));
-  if (filled.cells.length >= filled.gridX * filled.gridY) {
-    return { gridX: filled.gridX, gridY: filled.gridY };
+  const clean = sanitizePolyominoCells(parsed, 7);
+  if (clean.cells.length >= clean.gridX * clean.gridY) {
+    return { gridX: clean.gridX, gridY: clean.gridY };
   }
   return {
-    cells: filled.cells,
-    gridX: filled.gridX,
-    gridY: filled.gridY,
+    cells: clean.cells,
+    gridX: clean.gridX,
+    gridY: clean.gridY,
   };
 }
 
-function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): BinConfig {
+function sanitizeBin(
+  raw: unknown,
+  fallback: BinConfig,
+  usedIds?: Set<string>,
+  drawerBounds?: { cols: number; rows: number },
+): BinConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Partial<BinConfig>) : {};
   const shapeInfo = sanitizeCells(obj.cells);
   const gridX = shapeInfo.gridX ?? clampInt(obj.gridX, 1, 7, fallback.gridX);
@@ -137,19 +138,49 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
   }
 
   const heightPreset: HeightPreset = obj.heightPreset === 'half' ? 'half' : obj.heightPreset === 'full' ? 'full' : fallback.heightPreset;
-  const drawerX =
+  let drawerX =
     obj.drawerX === null || obj.drawerX === undefined
       ? null
       : Number.isFinite(Number(obj.drawerX)) && Number(obj.drawerX) >= 0
         ? Math.round(Number(obj.drawerX))
         : null;
-  const drawerY =
+  let drawerY =
     obj.drawerY === null || obj.drawerY === undefined
       ? null
       : Number.isFinite(Number(obj.drawerY)) && Number(obj.drawerY) >= 0
         ? Math.round(Number(obj.drawerY))
         : null;
+  if (
+    drawerBounds &&
+    drawerX !== null &&
+    drawerY !== null &&
+    (drawerX + gridX > drawerBounds.cols || drawerY + gridY > drawerBounds.rows)
+  ) {
+    drawerX = null;
+    drawerY = null;
+  }
   const drawerLayer: DrawerLayer = obj.drawerLayer === 1 ? 1 : 0;
+
+  const validLabelSide: LabelSide =
+    obj.labelSide === 'auto' ||
+    obj.labelSide === 'north' ||
+    obj.labelSide === 'south' ||
+    obj.labelSide === 'east' ||
+    obj.labelSide === 'west'
+      ? (obj.labelSide as LabelSide)
+      : (fallback.labelSide ?? 'auto');
+
+  const rawSegKey =
+    typeof obj.labelSegmentKey === 'string' &&
+    /^(north|south|east|west):\d+,\d+-\d+,\d+$/.test(obj.labelSegmentKey)
+      ? obj.labelSegmentKey
+      : fallback.labelSegmentKey;
+  const perimeterRuns = getBinPerimeterRuns({ gridX, gridY, cells: shapeInfo.cells });
+  const matchedSeg = rawSegKey ? perimeterRuns.find((r) => r.key === rawSegKey) : undefined;
+  const labelSegmentKey =
+    matchedSeg && (validLabelSide === 'auto' || matchedSeg.wall === validLabelSide)
+      ? matchedSeg.key
+      : undefined;
 
   return createDefaultBin({
     id,
@@ -171,15 +202,8 @@ function sanitizeBin(raw: unknown, fallback: BinConfig, usedIds?: Set<string>): 
     floorScoopFull: typeof obj.floorScoopFull === 'boolean' ? obj.floorScoopFull : fallback.floorScoopFull,
     floorScoopRadius: clampInt(obj.floorScoopRadius, 4, 18, fallback.floorScoopRadius),
     labelShelf: typeof obj.labelShelf === 'boolean' ? obj.labelShelf : fallback.labelShelf,
-    labelShelfFull: typeof obj.labelShelfFull === 'boolean' ? obj.labelShelfFull : fallback.labelShelfFull,
-    labelSide:
-      obj.labelSide === 'auto' ||
-      obj.labelSide === 'north' ||
-      obj.labelSide === 'south' ||
-      obj.labelSide === 'east' ||
-      obj.labelSide === 'west'
-        ? (obj.labelSide as LabelSide)
-        : (fallback.labelSide ?? 'auto'),
+    labelSide: validLabelSide,
+    labelSegmentKey,
     labelText: sanitizeLabelText(obj.labelText ?? fallback.labelText),
     quantity: clampInt(obj.quantity, 1, 20, fallback.quantity),
     color: sanitizeColor(obj.color, fallback.color),
@@ -316,19 +340,20 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
   const fit = computeDrawerFit(drawerWidthMm, drawerDepthMm, drawerHeightMm);
 
   const usedIds = new Set<string>();
+  const drawerBounds = { cols: fit.cols, rows: fit.rows };
   const bins =
     Array.isArray(obj.bins) && obj.bins.length > 0
       ? obj.bins.map((b, idx) => {
           const cycledColor = FILAMENT_COLORS[idx % FILAMENT_COLORS.length];
-          const cleanBin = sanitizeBin(
+          return sanitizeBin(
             b,
             createDefaultBin({
               id: `bin-${idx + 1}`,
               color: cycledColor,
             }),
             usedIds,
+            drawerBounds,
           );
-          return { ...cleanBin, color: cycledColor };
         })
       : fallback.bins;
 
@@ -358,7 +383,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     baseplate: sanitizeBaseplate(obj.baseplate),
     labelStyle: sanitizeLabelStyle(obj.labelStyle),
     selectedBinId,
-    singleBin: { ...cleanSingleBin, color: FILAMENT_COLORS[0] },
+    singleBin: cleanSingleBin,
     bins,
     showWireframe: Boolean(obj.showWireframe),
     showStackedPreview: Boolean(obj.showStackedPreview),

@@ -148,14 +148,12 @@ describe('Bambu Studio 3MF Exporter', () => {
     expect(recessedExport.multiColorObjectCount).toBe(0);
     expect(recessedExport.filamentColors).toEqual(['#4F6F86']);
 
-    // Flat sticker mode emits 1 single-color part (no 3D glyphs)
-    const flatMesh = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'flat' }).mesh;
-    const flatExport = buildSingleBin3mf(bin, flatMesh, BED_PRESETS.medium, {
-      ...DEFAULT_LABEL_STYLE,
-      mode: 'flat',
-    });
-    expect(flatExport.multiColorObjectCount).toBe(0);
-    expect(flatExport.filamentColors).toEqual(['#4F6F86']);
+    // Unlabeled bin emits 1 single-color part (no 3D glyphs)
+    const unlabeledBin = { ...bin, labelText: '' };
+    const unlabeledMesh = generateBinMesh(unlabeledBin, 'trycer', DEFAULT_LABEL_STYLE).mesh;
+    const unlabeledExport = buildSingleBin3mf(unlabeledBin, unlabeledMesh, BED_PRESETS.medium, DEFAULT_LABEL_STYLE);
+    expect(unlabeledExport.multiColorObjectCount).toBe(0);
+    expect(unlabeledExport.filamentColors).toEqual(['#4F6F86']);
   });
 
   it('exports multi-plate Bambu projects with deduplicated meshes, auto Black+White AMS labels, and exact plate offsets', () => {
@@ -232,5 +230,35 @@ describe('Bambu Studio 3MF Exporter', () => {
     expect(itemTransforms.length).toBe(res.instanceCount);
     const hasPlate2ShiftedItem = itemTransforms.some((t) => t[9] > bed.widthMm * 1.2);
     expect(hasPlate2ShiftedItem).toBe(true);
+  });
+
+  it('deduplicates geometrically identical baseplate tiles and spacers while keeping distinct outer-edge tiles separate', () => {
+    const bed = BED_PRESETS.small; // 180x180 -> max 4x4 tiles
+    // 12x12 drawer splits into 3x3 grid of 4x4 tiles (1 interior, 4 corners, 4 edges -> 9 distinct edge combos)
+    // 16x12 drawer splits into 4x3 grid of 4x4 tiles: 2 identical interior tiles, 2 identical North-edge tiles, 2 identical South-edge tiles!
+    const fit = computeDrawerFit(16 * 42 + 12, 12 * 42 + 12, 75, true, 0);
+    const tiles = planBaseplateTiles(fit.cols, fit.rows, bed);
+    const spacers = planDrawerSpacers(fit, bed, 'centered', 'skeleton');
+    expect(tiles.length).toBe(12); // 4x3 grid of 4x4 tiles
+    const pack = packProjectPartsOntoPlates([], bed, { baseplateTiles: tiles, spacers });
+
+    const res = buildProject3mf(
+      pack,
+      bed,
+      DEFAULT_LABEL_STYLE,
+      {
+        getBinMesh: (b) => generateBinMesh(b, 'trycer', DEFAULT_LABEL_STYLE).mesh,
+        getTileMesh: (t) => generateBaseplateTileMesh(t, 'skeleton'),
+        getSpacerMesh: (s) => generateSpacerStripMesh(s),
+      },
+      'Dedup Hardware Test',
+    );
+
+    // 12 tiles have only 9 unique outer-edge bitmasks (4 corners + 4 edges + 1 interior)
+    // and symmetric centered spacers share identical WxDxH dimensions -> strictly fewer unique objects than total instances!
+    expect(res.instanceCount).toBe(tiles.length + spacers.length);
+    expect(res.objectCount).toBeLessThan(tiles.length + spacers.length - 3);
+    // Must still keep all 9 distinct tile edge signatures (at least 9 objects for tiles alone!)
+    expect(res.objectCount).toBeGreaterThanOrEqual(9);
   });
 });

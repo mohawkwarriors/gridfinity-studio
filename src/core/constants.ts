@@ -43,7 +43,6 @@ export const GF = {
    * - Bottom opening: 36.30 mm (R 1.15) -> 0.35 mm/side clearance to 35.60 mm (R 0.80) bin foot bottom
    */
   BASEPLATE_HEIGHT: 4.65,
-  BASEPLATE_TOP_FLAT: 0.0,         // Official 42.00 mm top socket opening (no inward rim pinch)
   BASEPLATE_LOWER_CHAMFER: 0.7,    // z = 0.00 -> 0.70 (opening 36.30 -> 37.70 mm, R 1.15 -> 1.85 mm)
   BASEPLATE_VERT_H: 1.8,           // z = 0.70 -> 2.50 (opening 37.70 mm, R 1.85 mm)
   BASEPLATE_UPPER_CHAMFER: 2.15,   // z = 2.50 -> 4.65 (opening 37.70 -> 42.00 mm, R 1.85 -> 4.00 mm)
@@ -60,14 +59,15 @@ export const GF = {
 
   /**
    * Stacking lip profile above body rim (z_body to z_body + 4.4 mm).
-   * Designed for 0.25 mm clearance and exact 4.3 mm stack overlap
+   * Designed for >= 0.25 mm/side radial clearance across the foot engagement zone
+   * while preserving a 0.40 mm printable top flat and exact 4.3 mm stack overlap
    * so 2x Trycer half-height (35.4 + 35.4 - 4.3 = 66.5 mm) equals 1x full-height.
    */
   LIP_HEIGHT: 4.4,
   STACK_OVERLAP: 4.3,
   LIP_TOP_FLAT: 0.4,
   LIP_INNER_BEVEL_INSET: 1.9,
-  LIP_INNER_BEVEL_Z: 2.9, // 4.4 - 1.5
+  LIP_INNER_BEVEL_Z: 2.5, // Matches mating foot vertical band (2.6 mm seated at +0.1 mm) for 0.25 mm/side clearance
   LIP_VERT_BOTTOM_Z: 0.7,
   LIP_SHELF_INSET: 2.6,
   LIP_SUPPORT_CHAMFER_Z: 1.0, // 45° underside from inset 2.6 back to wallT 1.6
@@ -91,7 +91,7 @@ export const GF = {
   LABEL_SHELF_THICKNESS: 1.6,
   LABEL_FLUSH_INLAY_DEPTH: 0.6,
   LABEL_POCKET_DEPTH: 0.55,
-  SCOOP_RADIUS: 11.0,
+  LABEL_FONT_SIZE_MM: 5.2,
 
   /** Print bed packing spacing between bins (mm) */
   PACK_MARGIN: 6.0,
@@ -108,12 +108,7 @@ export const DEFAULT_BASEPLATE_CONFIG: BaseplateConfig = {
 
 export const DEFAULT_LABEL_STYLE: LabelStyleConfig = {
   mode: 'flush',
-  align: 'center',
-  fontSizeMm: 5.2,
   embossHeightMm: 0.4,
-  shelfFull: true,
-  amsMultiColor: true,
-  amsLabelColor: '#FFFFFF',
 };
 
 export const BASEPLATE_PREVIEW_COLOR = '#cfc7ba';
@@ -240,7 +235,6 @@ export function createDefaultBin(overrides: Partial<BinConfig> = {}): BinConfig 
     floorScoopFull: true,
     floorScoopRadius: 12,
     labelShelf: false,
-    labelShelfFull: true,
     labelSide: 'auto',
     labelText: '',
     quantity: 1,

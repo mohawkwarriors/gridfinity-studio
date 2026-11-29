@@ -1,4 +1,5 @@
-import { clampNotchesForBin, getShapeFilenameTag } from './shapeUtils';
+import { GF, computeBinHeights } from './constants';
+import { clampNotchesForBin, getShapeFilenameTag, resolveLabelShelfSegment } from './shapeUtils';
 import type { BinConfig, HeightSystem, TriangleMesh } from './types';
 
 /**
@@ -82,11 +83,12 @@ export function meshToBinaryStl(mesh: TriangleMesh, headerLabel = 'Gridfinity Bi
 }
 
 export function buildBinFilename(bin: BinConfig, heightSystem: HeightSystem): string {
+  const clampedU = Math.max(2, Math.min(12, Math.round(bin.customU)));
   const heightTag =
     heightSystem === 'trycer'
       ? bin.heightPreset
       : bin.useCustomU
-        ? `${bin.customU}U`
+        ? `${clampedU}U`
         : bin.heightPreset === 'full'
           ? '6U'
           : '3U';
@@ -103,7 +105,14 @@ export function buildBinFilename(bin: BinConfig, heightSystem: HeightSystem): st
   if (notchList.length > 0) parts.push(`notch${notchList.join('')}`);
   if (bin.dividersX > 1 || bin.dividersY > 1) parts.push(`div${bin.dividersX}x${bin.dividersY}`);
   if (bin.floorScoop) parts.push('scoop');
-  if (bin.labelShelf && !bin.notches.north) parts.push('label');
+  if (bin.labelShelf) {
+    const { bodyHeight } = computeBinHeights(bin, heightSystem);
+    const seg = resolveLabelShelfSegment(bin);
+    const labelNotched = Boolean(seg && seg.unitLen >= 2 && effNotches[seg.wall]);
+    if (bodyHeight - GF.FLOOR_Z > 12 && !labelNotched) {
+      parts.push('label');
+    }
+  }
 
   return `${parts.join('_')}.stl`;
 }

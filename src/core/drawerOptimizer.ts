@@ -5,6 +5,8 @@ import {
   getBinCells,
   isCustomShapeBin,
   rotateCellsCW,
+  rotateLabelSegmentKeyCW,
+  rotateLabelSideCW,
 } from './shapeUtils';
 import type {
   AutofillStrategy,
@@ -375,6 +377,17 @@ export function optimizeDrawerLayout(
       markCellsInGrid(grid, best.x, best.y, best.cells, true);
       placedCells += best.cells.length;
       const oddTurn = best.turns % 2 === 1;
+      let nextLabelSide = bin.labelSide;
+      let nextLabelSegKey = bin.labelSegmentKey;
+      let curGridX = bin.gridX;
+      let curGridY = bin.gridY;
+      for (let t = 0; t < best.turns; t++) {
+        nextLabelSide = rotateLabelSideCW(nextLabelSide);
+        nextLabelSegKey = rotateLabelSegmentKeyCW(nextLabelSegKey, curGridX);
+        const tmp = curGridX;
+        curGridX = curGridY;
+        curGridY = tmp;
+      }
       const nextBin: BinConfig = {
         ...bin,
         gridX: best.w,
@@ -383,10 +396,15 @@ export function optimizeDrawerLayout(
         dividersX: oddTurn ? bin.dividersY : bin.dividersX,
         dividersY: oddTurn ? bin.dividersX : bin.dividersY,
         notches: rotateNotchesByQuarterTurns(bin.notches, best.turns),
+        labelSide: nextLabelSide,
+        labelSegmentKey: nextLabelSegKey,
         drawerX: best.x,
         drawerY: best.y,
       };
-      if (best.turns > 0 && (/^\d+×\d+/.test(nextBin.name) || custom)) {
+      const isAutoName =
+        /^\d+×\d+(\s+(Bin|Tray|Storage|Parts|Full|Half))?$/i.test(bin.name.trim()) ||
+        /^(L|T|U|\+|Custom|[0-9]+u)\b.*\b(Bin|Tray)$/i.test(bin.name.trim());
+      if (best.turns > 0 && isAutoName) {
         nextBin.name = `${describeBinShape(nextBin)} Bin`;
       }
       out[idx] = nextBin;
@@ -505,13 +523,19 @@ export function autofillDrawerGrid(
       };
       resultBins.push(copy);
       const binCells = getBinCells(copy);
-      if (
-        copy.drawerX !== null &&
-        copy.drawerY !== null &&
-        canPlaceCellsInGrid(grid, cols, rows, copy.drawerX, copy.drawerY, binCells)
-      ) {
-        markCellsInGrid(grid, copy.drawerX, copy.drawerY, binCells, true);
-        filledEligible += binCells.length;
+      if (copy.drawerX !== null && copy.drawerY !== null) {
+        // Unconditionally reserve every in-bounds cell occupied by an existing bin
+        // (even if partially unsupported on Layer 2) so autofill never stacks on top of it.
+        for (const [cx, cy] of binCells) {
+          const gx = copy.drawerX + cx;
+          const gy = copy.drawerY + cy;
+          if (gx >= 0 && gx < cols && gy >= 0 && gy < rows) {
+            if (!grid[gy][gx]) {
+              grid[gy][gx] = true;
+              filledEligible++;
+            }
+          }
+        }
       }
     }
   }

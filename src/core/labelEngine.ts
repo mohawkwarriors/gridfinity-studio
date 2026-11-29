@@ -1,5 +1,5 @@
-import { GF, computeOuterFootprint } from './constants';
-import { describeBinShape, getLabelShelfWall } from './shapeUtils';
+import { GF } from './constants';
+import { describeBinShape, getLabelShelfWall, resolveLabelShelfSegment } from './shapeUtils';
 import type { BinConfig, LabelStyleConfig, LabelWall, TriangleMesh } from './types';
 
 type StrokeSeg = [number, number, number, number];
@@ -68,6 +68,20 @@ export interface LabelShelfDeckBounds {
   zTop: number;
   /** Shelf wall orientation ('north' | 'south' | 'east' | 'west') */
   wall?: LabelWall;
+  /** True when a recessed pocket was actually carved into the shelf (recessed mode only) */
+  hasPocket?: boolean;
+}
+
+function normalizeLabelGlyphText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\u2010-\u2015\u2212]/g, '-') // Hyphens / dashes / minus -> ASCII hyphen
+    .replace(/[\u2715\u2716]/g, '×')        // Heavy/thin multiplication X -> ×
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .toUpperCase()
+    .slice(0, 24);
 }
 
 function srgbToLinear(channel255: number): number {
@@ -100,15 +114,14 @@ export function generateLabelTextMesh(
   deck: LabelShelfDeckBounds,
   style: LabelStyleConfig,
 ): TriangleMesh | null {
-  const text = rawText.trim().toUpperCase().slice(0, 24);
+  const text = normalizeLabelGlyphText(rawText);
   if (!text) return null;
 
   const usableW = deck.usableXHi - deck.usableXLo;
   const flatDepth = deck.flatYMax - deck.flatYMin;
   if (usableW < 6.0 || flatDepth < 3.4) return null;
 
-  const reliefH = Math.max(0.3, Math.min(0.45, style.embossHeightMm));
-  let capH = Math.min(Math.max(4.0, Math.min(7.0, style.fontSizeMm)), Math.max(2.6, flatDepth - 1.4));
+  const reliefH = Math.max(0.3, Math.min(0.5, style.embossHeightMm));
 
   const charAspect = 0.62;
   const gapRatio = 0.24;
@@ -126,22 +139,30 @@ export function generateLabelTextMesh(
   }
   if (widthUnits <= 0) return null;
 
-  const nominalW = widthUnits * capH;
-  if (nominalW > usableW) {
-    capH = Math.max(1.5, (usableW / widthUnits) * 0.96);
-  }
-  const finalW = widthUnits * capH;
-  if (finalW > usableW + 0.25) return null;
+  // Budget stroke thickness + cap extension INSIDE usableW & flatDepth so glyphs never clip pocket bevels
+  const estStrokeBudget = (h: number): number => {
+    const sw = Math.max(0.46, Math.min(1.15, h * 0.165));
+    return sw * 0.92; // half-stroke + cap-extend margin on each side
+  };
 
-  const strokeW = Math.max(0.52, Math.min(1.15, capH * 0.165));
+  let capH = Math.min(GF.LABEL_FONT_SIZE_MM, Math.max(2.2, flatDepth - 1.5));
+  // Refine capH twice accounting for stroke width overhead
+  for (let iter = 0; iter < 2; iter++) {
+    const margin = estStrokeBudget(capH);
+    const maxCapByDepth = Math.max(1.35, flatDepth - 2 * margin - 0.3);
+    const maxCapByWidth = (usableW - 2 * margin) / widthUnits;
+    capH = Math.min(capH, maxCapByDepth, maxCapByWidth);
+  }
+  capH = Math.max(1.35, capH);
+
+  const strokeW = Math.max(0.46, Math.min(1.15, capH * 0.165));
   const halfStroke = strokeW / 2;
   const capExtend = halfStroke * 0.85;
+  const finalW = widthUnits * capH;
+  if (finalW + strokeW > usableW + 0.35) return null;
 
   const wall: LabelWall = deck.wall ?? 'north';
-  const startU =
-    style.align === 'left'
-      ? 0
-      : (usableW - finalW) / 2;
+  const startU = (usableW - finalW) / 2;
   const centerDepth = (deck.flatYMin + deck.flatYMax) / 2;
   const baseDepth = centerDepth - capH / 2;
 
@@ -159,9 +180,10 @@ export function generateLabelTextMesh(
     return [deck.usableXLo + startU + lx, baseDepth + ly];
   };
 
-  const isFlush = style.mode === 'flush';
-  const zBot = isFlush ? deck.zTop - GF.LABEL_FLUSH_INLAY_DEPTH : deck.zTop - 0.15;
-  const zTop = isFlush ? deck.zTop : deck.zTop + reliefH;
+  // In recessed mode, if no pocket could be carved (e.g. narrow short shelf), stay flush at <= deck.zTop so stacking is never broken
+  const useFlushZ = style.mode === 'flush' || (style.mode === 'recessed' && deck.hasPocket === false);
+  const zBot = useFlushZ ? deck.zTop - GF.LABEL_FLUSH_INLAY_DEPTH : deck.zTop - 0.15;
+  const zTop = useFlushZ ? deck.zTop : deck.zTop + Math.min(reliefH, GF.LABEL_POCKET_DEPTH - 0.05);
 
   const coords: number[] = [];
   const tris: number[] = [];
@@ -271,18 +293,14 @@ function escapeXml(str: string): string {
 }
 
 /**
- * Computes the exact physical printable label strip width (mm) along the bin's chosen label wall.
+ * Computes the exact physical printable label strip width (mm) along the bin's chosen label segment (always full width).
  */
 export function computePrintableLabelWidthMm(bin: BinConfig): number {
-  const { outerX, outerY } = computeOuterFootprint(bin.gridX, bin.gridY);
-  const wall = getLabelShelfWall(bin);
-  const wallOuter = wall === 'east' || wall === 'west' ? outerY : outerX;
+  const seg = resolveLabelShelfSegment(bin);
+  const segUnits = seg ? seg.unitLen : getLabelShelfWall(bin) === 'east' || getLabelShelfWall(bin) === 'west' ? bin.gridY : bin.gridX;
+  const wallOuter = segUnits * GF.PITCH - GF.CLEARANCE_XY;
   const innerSpan = Math.max(18, wallOuter - 2 * GF.WALL_THICKNESS - 2.0);
-  if (bin.labelShelfFull) {
-    return Math.round(innerSpan * 10) / 10;
-  }
-  const tabW = Math.min(innerSpan, Math.max(24, innerSpan * 0.62));
-  return Math.round(tabW * 10) / 10;
+  return Math.round(innerSpan * 10) / 10;
 }
 
 /**
@@ -291,14 +309,16 @@ export function computePrintableLabelWidthMm(bin: BinConfig): number {
  */
 export function generateLabelSheetSvg(
   bins: BinConfig[],
-  style: LabelStyleConfig,
+  _style?: LabelStyleConfig,
 ): { svg: string; labelCount: number } {
   const labeledBins = bins.filter((b) => b.labelText.trim().length > 0);
-  const pageWidthMm = 190;
   const marginMm = 8;
   const gapX = 4;
   const gapY = 5;
   const labelHeightMm = GF.LABEL_SHELF_DEPTH; // 11.5 mm exact shelf depth
+
+  const maxLabelW = labeledBins.reduce((acc, b) => Math.max(acc, computePrintableLabelWidthMm(b)), 0);
+  const pageWidthMm = Math.max(190, Math.ceil(maxLabelW + 2 * marginMm));
 
   interface PlacedLabel {
     x: number;
@@ -314,7 +334,7 @@ export function generateLabelSheetSvg(
   let cursorY = marginMm + 12; // Room for sheet header
 
   for (const bin of labeledBins) {
-    const w = Math.min(pageWidthMm - 2 * marginMm, computePrintableLabelWidthMm(bin));
+    const w = computePrintableLabelWidthMm(bin);
     const copies = Math.max(1, bin.quantity);
     const display = bin.labelText.trim().toUpperCase();
     const meta = `${describeBinShape(bin)} · ${bin.drawerLayer === 1 ? 'L2' : 'L1'}`;
@@ -340,16 +360,16 @@ export function generateLabelSheetSvg(
     48,
     Math.ceil(cursorY + labelHeightMm + marginMm + 4),
   );
-  const fontSize = Math.max(4.0, Math.min(7.0, style.fontSizeMm));
-  const textAnchor = style.align === 'left' ? 'start' : 'middle';
+  const fontSize = GF.LABEL_FONT_SIZE_MM;
+  const textAnchor = 'middle';
 
   const itemsSvg = placed
     .map((item) => {
-      const tx = style.align === 'left' ? item.x + 2.8 : item.x + item.w / 2;
+      const tx = item.x + item.w / 2;
       const ty = item.y + item.h * 0.67;
-      // Gently shrink SVG font size if label text is long for narrow 1x bins
+      // Gently shrink SVG font size if label text is long for narrow 1x bins (down to 1.8 mm so 24 chars never overflow)
       const estW = item.text.length * fontSize * 0.64;
-      const fittedFont = estW > item.w - 4 ? Math.max(3.0, ((item.w - 4) / estW) * fontSize) : fontSize;
+      const fittedFont = estW > item.w - 3.5 ? Math.max(1.8, ((item.w - 3.5) / estW) * fontSize) : fontSize;
 
       return `
   <g>

@@ -756,7 +756,8 @@ export function buildProject3mf(
         }
       } else if (placed.kind === 'baseplate' && placed.tile) {
         const tile = placed.tile;
-        objKey = `baseplate:${tile.id}`;
+        const cornerSig = `${tile.outerNorth ? 1 : 0}${tile.outerSouth ? 1 : 0}${tile.outerEast ? 1 : 0}${tile.outerWest ? 1 : 0}`;
+        objKey = `baseplate:${tile.cols}x${tile.rows}:${cornerSig}:${normalizeHexColor(placed.color)}`;
         if (!objectsByKey.has(objKey)) {
           const mesh = resolvers.getTileMesh(tile);
           objectsByKey.set(objKey, {
@@ -767,7 +768,7 @@ export function buildProject3mf(
         }
       } else if (placed.kind === 'spacer' && placed.spacer) {
         const spacer = placed.spacer;
-        objKey = `spacer:${spacer.id}`;
+        objKey = `spacer:${spacer.widthMm.toFixed(2)}x${spacer.depthMm.toFixed(2)}x${spacer.heightMm.toFixed(2)}:${normalizeHexColor(placed.color)}`;
         if (!objectsByKey.has(objKey)) {
           const mesh = resolvers.getSpacerMesh(spacer);
           objectsByKey.set(objKey, {

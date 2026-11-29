@@ -45,20 +45,11 @@ export type LabelWall = 'north' | 'south' | 'east' | 'west';
 
 export type LabelSide = 'auto' | LabelWall;
 
-export type LabelMode = 'flush' | 'recessed' | 'flat';
-
-export type LabelAlign = 'center' | 'left';
+export type LabelMode = 'flush' | 'recessed';
 
 export interface LabelStyleConfig {
   mode: LabelMode;
-  align: LabelAlign;
-  fontSizeMm: number;      // 4.0..7.0 mm nominal cap height
   embossHeightMm: number;  // 0.3..0.5 mm tactile relief height inside recessed pocket
-  shelfFull: boolean;      // Uniform shelf span (wall-to-wall vs centered tab)
-  /** Split flush 3D labels into a contrasting AMS filament slot in Bambu Studio .3mf exports */
-  amsMultiColor: boolean;
-  /** Preferred AMS filament hex color for flush label text (e.g. #FFFFFF or #1E2024) */
-  amsLabelColor: string;
 }
 
 export interface BaseplateTileSpec {
@@ -112,10 +103,11 @@ export interface BinConfig {
   floorScoop: boolean;       // Curved front (-Y) circular quarter-fillet floor scoop
   floorScoopFull: boolean;   // True = wall-to-wall touching both ends; false = organically tapered inset
   floorScoopRadius: number;  // Circular fillet radius in mm (4..18, default 12; auto-clamped to bin height/notch)
-  labelShelf: boolean;     // Overhanging label tab (auto-skips if target wall is notched)
-  labelShelfFull: boolean; // True = wall-to-wall touching both ends; false = centered organic tab
-  labelSide: LabelSide;    // 'auto' (short side) or explicit 'north' | 'south' | 'east' | 'west'
-  labelText: string;       // Optional uniform bin label text (3D embossed + 1:1 printable SVG sheet)
+  labelShelf: boolean;     // Overhanging full-width label tab (auto-skips if target wall is notched)
+  labelSide: LabelSide;       // 'auto' (short side) or explicit 'north' | 'south' | 'east' | 'west'
+  /** Optional specific exterior straight-run key (e.g. "east:3,1-3,2") for complex polyomino shapes */
+  labelSegmentKey?: string;
+  labelText: string;          // Optional uniform bin label text (3D flush/recessed + 1:1 printable SVG sheet)
   quantity: number;        // Multi-bin mode quantity for plate/individual export
   color: string;           // Preview filament swatch color
   // Optional 2D drawer placement (in Gridfinity grid cells, 0-based)

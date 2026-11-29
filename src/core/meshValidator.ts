@@ -9,6 +9,7 @@ export interface ManifoldReport {
   degenerateTriangles: number;
   triangleCount: number;
   signedVolumeMm3: number;
+  componentVolumes?: Array<{ name: string; signedVolumeMm3: number }>;
   bounds: {
     minX: number;
     maxX: number;
@@ -77,12 +78,23 @@ export function validateMesh(mesh: TriangleMesh): ManifoldReport {
     const halfEdges = new Map<string, number>();
     const undirectedEdges = new Map<string, number>();
     let degenerate = 0;
+    let outOfBounds = 0;
     let vol6 = 0;
 
-    for (let i = start; i < start + count; i += 3) {
+    const end = Math.min(indices.length, start + count);
+    if (start < 0 || start + count > indices.length || count % 3 !== 0) {
+      outOfBounds++;
+    }
+
+    for (let i = start; i + 2 < end; i += 3) {
       const i0 = indices[i];
       const i1 = indices[i + 1];
       const i2 = indices[i + 2];
+
+      if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount) {
+        outOfBounds++;
+        continue;
+      }
 
       const a = canonicalId[i0];
       const b = canonicalId[i1];
@@ -140,39 +152,61 @@ export function validateMesh(mesh: TriangleMesh): ManifoldReport {
       }
     }
 
-    return { open, nonManifold, degenerate, volume: vol6 / 6 };
+    return { open, nonManifold, degenerate, outOfBounds, volume: vol6 / 6 };
   };
 
   let openEdges = 0;
   let nonManifoldEdges = 0;
   let degenerateTriangles = 0;
+  let outOfBoundsIndices = 0;
   let signedVolumeMm3 = 0;
+  let hasInvertedComponent = false;
+  const componentVolumes: Array<{ name: string; signedVolumeMm3: number }> = [];
 
   if (mesh.components && mesh.components.length > 0) {
+    let coveredIndices = 0;
     for (const comp of mesh.components) {
+      if (comp.indexCount <= 0) continue;
       const r = checkRange(comp.indexStart, comp.indexCount);
       openEdges += r.open;
       nonManifoldEdges += r.nonManifold;
       degenerateTriangles += r.degenerate;
+      outOfBoundsIndices += r.outOfBounds;
       signedVolumeMm3 += r.volume;
+      coveredIndices += comp.indexCount;
+      componentVolumes.push({ name: comp.name, signedVolumeMm3: r.volume });
+      if (r.volume <= 0) hasInvertedComponent = true;
+    }
+    if (coveredIndices !== indices.length) {
+      outOfBoundsIndices++;
     }
   } else {
     const r = checkRange(0, indices.length);
     openEdges = r.open;
     nonManifoldEdges = r.nonManifold;
     degenerateTriangles = r.degenerate;
+    outOfBoundsIndices = r.outOfBounds;
     signedVolumeMm3 = r.volume;
+    if (indices.length > 0 && r.volume <= 0) hasInvertedComponent = true;
   }
 
   return {
-    isWatertight: !hasNaNs && openEdges === 0 && nonManifoldEdges === 0 && degenerateTriangles === 0,
-    isManifold: !hasNaNs && nonManifoldEdges === 0,
+    isWatertight:
+      !hasNaNs &&
+      outOfBoundsIndices === 0 &&
+      openEdges === 0 &&
+      nonManifoldEdges === 0 &&
+      degenerateTriangles === 0 &&
+      !hasInvertedComponent &&
+      (indices.length === 0 || signedVolumeMm3 > 0),
+    isManifold: !hasNaNs && outOfBoundsIndices === 0 && nonManifoldEdges === 0,
     hasNaNs,
     openEdges,
     nonManifoldEdges,
     degenerateTriangles,
     triangleCount: indices.length / 3,
     signedVolumeMm3,
+    componentVolumes,
     bounds: {
       minX,
       maxX,

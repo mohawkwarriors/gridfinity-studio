@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BED_PRESETS, createDefaultBin } from '../src/core/constants';
-import { packBinsOntoPlates } from '../src/core/platePacker';
+import { packBinsOntoPlates, packProjectPartsOntoPlates } from '../src/core/platePacker';
 
 describe('Print Bed Plate Packer', () => {
   it('packs multiple bins within bed bounds with zero overlaps', () => {
@@ -38,16 +38,28 @@ describe('Print Bed Plate Packer', () => {
     expect(totalPlaced).toBe(3 + 2 + 4);
   });
 
-  it('flags oversized bins on Small 180x180 bed while fitting them on Medium 256x256', () => {
-    const bigBin = createDefaultBin({ id: 'big', gridX: 5, gridY: 2, quantity: 1 }); // 209.5 x 83.5 mm
+  it('flags oversized bins on Small 180x180 bed while fitting them on Medium 256x256 and deduplicates repeated quantities', () => {
+    const bigBin = createDefaultBin({ id: 'big', gridX: 5, gridY: 2, quantity: 4 }); // 209.5 x 83.5 mm
 
     const smallRes = packBinsOntoPlates([bigBin], BED_PRESETS.small);
     expect(smallRes.oversized).toHaveLength(1);
     expect(smallRes.plates).toHaveLength(0);
 
+    const projSmallRes = packProjectPartsOntoPlates([bigBin], BED_PRESETS.small);
+    expect(projSmallRes.oversized).toHaveLength(1);
+
     const medRes = packBinsOntoPlates([bigBin], BED_PRESETS.medium);
     expect(medRes.oversized).toHaveLength(0);
-    expect(medRes.plates).toHaveLength(1);
+    expect(medRes.plates.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('packs identical-dimension bins tightly without dropping equal free rectangles', () => {
+    // 16 identical 1x1 bins (41.5x41.5 mm) fit comfortably on a single 256x256 Medium bed!
+    const bins = [createDefaultBin({ id: 'unit', gridX: 1, gridY: 1, quantity: 16 })];
+    const res = packProjectPartsOntoPlates(bins, BED_PRESETS.medium);
+    expect(res.oversized).toHaveLength(0);
+    expect(res.plates).toHaveLength(1);
+    expect(res.plates[0].items).toHaveLength(16);
   });
 
   it('verifies all four standard bed preset dimensions', () => {

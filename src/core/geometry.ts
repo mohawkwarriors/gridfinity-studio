@@ -7,11 +7,12 @@ import {
 import { generateLabelTextMesh, type LabelShelfDeckBounds } from './labelEngine';
 import {
   cellKey,
-  fillInteriorHoles,
   getBinCells,
   getLabelShelfWall,
   isCustomShapeBin,
-  normalizeShapeCells,
+  resolveLabelShelfSegment,
+  sanitizePolyominoCells,
+  shapeCellsKey,
 } from './shapeUtils';
 import type {
   BinConfig,
@@ -56,6 +57,7 @@ interface WallRun {
 }
 
 interface StraightWallSegment {
+  key: string;
   wall: WallDir;
   fixedCoord: number;
   startCoord: number;
@@ -515,6 +517,17 @@ function triangulateSimplePolygonCCW(
   let guard = poly.length * poly.length + 10;
   while (poly.length > 3 && guard-- > 0) {
     const m = poly.length;
+    // Only reflex vertices (cross2D <= 0) can lie inside a convex ear triangle
+    const reflex: number[] = [];
+    for (let k = 0; k < m; k++) {
+      const iPrev = poly[(k - 1 + m) % m];
+      const iCurr = poly[k];
+      const iNext = poly[(k + 1) % m];
+      if (cross2D(pts[iPrev], pts[iCurr], pts[iNext]) <= 1e-7) {
+        reflex.push(iCurr);
+      }
+    }
+
     let bestIdx = -1;
     let bestScore = Infinity;
 
@@ -530,8 +543,8 @@ function triangulateSimplePolygonCCW(
       if (area2 <= 1e-7) continue;
 
       let containsAny = false;
-      for (let j = 0; j < m; j++) {
-        const idx = poly[j];
+      for (let j = 0; j < reflex.length; j++) {
+        const idx = reflex[j];
         if (idx === iPrev || idx === iCurr || idx === iNext) continue;
         if (pointInTriangle2D(pts[idx], a, b, c)) {
           containsAny = true;
@@ -672,13 +685,10 @@ export function generateBinMesh(
   let gridY: number;
 
   if (customShape) {
-    const filled = fillInteriorHoles(getBinCells(bin));
-    const norm = normalizeShapeCells(filled);
-    cells = norm.cells;
-    gridX = Math.max(1, Math.min(7, norm.gridX));
-    gridY = Math.max(1, Math.min(7, norm.gridY));
-    cells = cells.filter(([x, y]) => x >= 0 && x < gridX && y >= 0 && y < gridY);
-    if (cells.length === 0) cells = [[0, 0]];
+    const clean = sanitizePolyominoCells(getBinCells(bin), 7);
+    cells = clean.cells;
+    gridX = clean.gridX;
+    gridY = clean.gridY;
   } else {
     gridX = Math.max(1, Math.min(7, Math.round(bin.gridX)));
     gridY = Math.max(1, Math.min(7, Math.round(bin.gridY)));
@@ -771,6 +781,7 @@ export function generateBinMesh(
     const fixedCoord = (sx * nx + sy * ny) - c;
     const isForwardAxis = dx + dy > 0;
     straightRunsInfo.push({
+      key: `${run.wall}:${run.startGridV[0]},${run.startGridV[1]}-${run.endGridV[0]},${run.endGridV[1]}`,
       wall: run.wall,
       fixedCoord,
       startCoord: Math.min(tStart * (dx + dy), tEnd * (dx + dy)),
@@ -1123,133 +1134,6 @@ export function generateBinMesh(
   const innerHy = innerY / 2;
   const embed = 0.25;
   const maxInteriorTop = Math.max(GF.FLOOR_Z + 4.0, bodyHeight - GF.DIVIDER_TOP_CLEARANCE);
-  const cornerInset = Math.max(1.2, GF.OUTER_RADIUS - wallT);
-
-  // Helper to evaluate rim height along any matching wall run at a given coordinate
-  const rimHeightOnWall = (wall: WallDir, coord: number): number => {
-    if (!isWallNotched(wall, bin.notches)) return bodyHeight;
-    let minRim = bodyHeight;
-    for (const seg of straightRunsInfo) {
-      if (seg.wall !== wall) continue;
-      if (coord >= seg.startCoord - 0.5 && coord <= seg.endCoord + 0.5) {
-        const mid = (seg.startCoord + seg.endCoord) / 2;
-        const r = evaluateNotchProfile(coord - mid, seg.straightLen, bodyHeight, true, bin.stackable).zRim;
-        if (r < minRim) minRim = r;
-      }
-    }
-    return minRim;
-  };
-
-  // 1. Interior Grid Dividers (clipped strictly inside occupied cells for custom polyominoes)
-  const divsX = Math.max(1, Math.min(6, Math.round(bin.dividersX)));
-  const divsY = Math.max(1, Math.min(6, Math.round(bin.dividersY)));
-  const divHalfT = GF.DIVIDER_THICKNESS / 2;
-
-  if (divsX > 1) {
-    for (let d = 1; d < divsX; d++) {
-      const dx = -innerHx + (innerX * d) / divsX;
-      // Determine which grid column(s) contain x = dx (strictly inside interior clearance)
-      const colFloat = dx / GF.PITCH + gridX / 2;
-      const gx = Math.max(0, Math.min(gridX - 1, Math.floor(colFloat)));
-      const colLeft = gridXMm(gx) + (hasCell(gx - 1, 0) ? 0 : c + wallT);
-      const colRight = gridXMm(gx + 1) - (hasCell(gx + 1, 0) ? 0 : c + wallT);
-      void colLeft;
-      void colRight;
-
-      // Collect contiguous occupied gy spans where dx lies strictly inside cell interior
-      const spans: Array<[number, number]> = [];
-      let spanStart: number | null = null;
-      let spanEnd: number | null = null;
-
-      for (let gy = 0; gy < gridY; gy++) {
-        const occupied = hasCell(gx, gy);
-        const insideX =
-          occupied &&
-          dx - divHalfT >= gridXMm(gx) + (hasCell(gx - 1, gy) ? 0 : c + wallT + 0.6) &&
-          dx + divHalfT <= gridXMm(gx + 1) - (hasCell(gx + 1, gy) ? 0 : c + wallT + 0.6);
-
-        if (insideX) {
-          const yLo = hasCell(gx, gy - 1) ? gridYMm(gy) : gridYMm(gy) + c + wallT - embed;
-          const yHi = hasCell(gx, gy + 1) ? gridYMm(gy + 1) : gridYMm(gy + 1) - c - wallT + embed;
-          if (spanStart === null) {
-            spanStart = yLo;
-            spanEnd = yHi;
-          } else {
-            spanEnd = yHi;
-          }
-        } else if (spanStart !== null && spanEnd !== null) {
-          spans.push([spanStart, spanEnd]);
-          spanStart = null;
-          spanEnd = null;
-        }
-      }
-      if (spanStart !== null && spanEnd !== null) {
-        spans.push([spanStart, spanEnd]);
-      }
-
-      const southRim = rimHeightOnWall('south', dx);
-      const northRim = rimHeightOnWall('north', dx);
-      const divTop = Math.max(GF.FLOOR_Z + 3.0, Math.min(maxInteriorTop, southRim - 0.8, northRim - 0.8));
-
-      spans.forEach(([y0, y1], sIdx) => {
-        if (y1 - y0 < 6.0) return;
-        builder.beginComponent(`divider_x_${d}_${sIdx}`);
-        builder.addBox(dx - divHalfT, y0, GF.FLOOR_Z - embed, dx + divHalfT, y1, divTop);
-        builder.endComponent();
-      });
-    }
-  }
-
-  if (divsY > 1) {
-    for (let d = 1; d < divsY; d++) {
-      const dy = -innerHy + (innerY * d) / divsY;
-      const rowFloat = dy / GF.PITCH + gridY / 2;
-      const gy = Math.max(0, Math.min(gridY - 1, Math.floor(rowFloat)));
-
-      const spans: Array<[number, number]> = [];
-      let spanStart: number | null = null;
-      let spanEnd: number | null = null;
-
-      for (let gx = 0; gx < gridX; gx++) {
-        const occupied = hasCell(gx, gy);
-        const insideY =
-          occupied &&
-          dy - divHalfT >= gridYMm(gy) + (hasCell(gx, gy - 1) ? 0 : c + wallT + 0.6) &&
-          dy + divHalfT <= gridYMm(gy + 1) - (hasCell(gx, gy + 1) ? 0 : c + wallT + 0.6);
-
-        if (insideY) {
-          const xLo = hasCell(gx - 1, gy) ? gridXMm(gx) : gridXMm(gx) + c + wallT - embed;
-          const xHi = hasCell(gx + 1, gy) ? gridXMm(gx + 1) : gridXMm(gx + 1) - c - wallT + embed;
-          if (spanStart === null) {
-            spanStart = xLo;
-            spanEnd = xHi;
-          } else {
-            spanEnd = xHi;
-          }
-        } else if (spanStart !== null && spanEnd !== null) {
-          spans.push([spanStart, spanEnd]);
-          spanStart = null;
-          spanEnd = null;
-        }
-      }
-      if (spanStart !== null && spanEnd !== null) {
-        spans.push([spanStart, spanEnd]);
-      }
-
-      const eastRim = rimHeightOnWall('east', dy);
-      const westRim = rimHeightOnWall('west', dy);
-      const divTop = Math.max(GF.FLOOR_Z + 3.0, Math.min(maxInteriorTop, eastRim - 0.8, westRim - 0.8));
-
-      spans.forEach(([x0, x1], sIdx) => {
-        if (x1 - x0 < 6.0) return;
-        builder.beginComponent(`divider_y_${d}_${sIdx}`);
-        builder.addBox(x0, dy - divHalfT, GF.FLOOR_Z - embed, x1, dy + divHalfT, divTop);
-        builder.endComponent();
-      });
-    }
-  }
-
-  // 2. Front Floor Scoop (-Y wall clean circular quarter-fillet)
   const rInner = Math.max(0.5, R_OUT - wallT); // 2.15 mm inner corner fillet radius
   const wallEmbed = 0.22; // Safely embedded inside 1.6 mm wall (1.38 mm from outer surface)
   const rEmbed = rInner + wallEmbed;
@@ -1265,6 +1149,628 @@ export function generateBinMesh(
     return out;
   };
 
+  // Helper to evaluate rim height along a matching wall run at a given coordinate,
+  // optionally matching a specific outer wall coordinate (for stepped L/T/U shapes).
+  const rimHeightOnWall = (wall: WallDir, coord: number, expectedWallOuter?: number): number => {
+    if (!isWallNotched(wall, bin.notches)) return bodyHeight;
+    const wSign = wall === 'north' || wall === 'east' ? 1 : -1;
+    let minRim = bodyHeight;
+    for (const seg of straightRunsInfo) {
+      if (seg.wall !== wall) continue;
+      if (expectedWallOuter !== undefined && Math.abs(wSign * seg.fixedCoord - expectedWallOuter) > 4.0) {
+        continue;
+      }
+      if (coord >= seg.startCoord - 0.5 && coord <= seg.endCoord + 0.5) {
+        const mid = (seg.startCoord + seg.endCoord) / 2;
+        const r = evaluateNotchProfile(coord - mid, seg.straightLen, bodyHeight, true, bin.stackable).zRim;
+        if (r < minRim) minRim = r;
+      }
+    }
+    return minRim;
+  };
+
+  // 1. Label Shelf (single chosen wall segment, or best short-side segment when auto)
+  // Built first so dividers and floor scoop respect its exact 3D envelope with zero collisions.
+  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
+  const trimmedLabel = (bin.labelText ?? '').trim();
+  const wantRecessedPocket = activeStyle.mode === 'recessed' && trimmedLabel.length > 0;
+  const resolvedLabelSeg = resolveLabelShelfSegment(bin);
+  const labelWall = resolvedLabelSeg ? resolvedLabelSeg.wall : getLabelShelfWall(bin);
+  const isVerticalLabelWall = labelWall === 'east' || labelWall === 'west';
+  const wallSign: 1 | -1 = labelWall === 'north' || labelWall === 'east' ? 1 : -1;
+  const matchedSeg = resolvedLabelSeg
+    ? straightRunsInfo.find((s) => s.key === resolvedLabelSeg.key)
+    : straightRunsInfo.find((s) => s.wall === labelWall);
+  const targetRuns = matchedSeg ? [matchedSeg] : [];
+  const hasActiveLabelWallNotch =
+    Boolean(matchedSeg) &&
+    isWallNotched(labelWall, bin.notches) &&
+    matchedSeg!.straightLen >= MIN_NOTCH_STRAIGHT_LEN;
+  const labelHeightTooLow = bodyHeight - GF.FLOOR_Z <= 12;
+  const labelShelfSuppressed = bin.labelShelf && (hasActiveLabelWallNotch || labelHeightTooLow);
+  let bestLabelDeck: (LabelShelfDeckBounds & { fixedCoord: number }) | null = null;
+
+  interface ShelfEnvelope {
+    x0: number;
+    x1: number;
+    y0: number;
+    y1: number;
+    zUnderShelf: number;
+    wall: WallDir;
+    runKey: string;
+  }
+  let shelfEnvelope: ShelfEnvelope | null = null;
+
+  if (bin.labelShelf && !labelShelfSuppressed && targetRuns.length > 0) {
+    const lipInnerOverhang = bin.stackable ? GF.LIP_SHELF_INSET - wallT : 0;
+
+    // Pre-compute eligible shelf run dimensions (always full width)
+    const runMeta = targetRuns.map((seg) => {
+      if (seg.endCoord - seg.startCoord < 8.0) return null;
+      const wallOuter = wallSign * seg.fixedCoord;
+      const wallInner = wallOuter - wallSign * wallT;
+      const zTop = bodyHeight;
+      const shelfT = GF.LABEL_SHELF_THICKNESS; // 1.6 mm
+      const lipR = shelfT * 0.5; // 0.8 mm smooth semicircular bullnose lip
+      const zFrontBot = zTop - shelfT;
+      const maxCoveDrop = Math.max(3.0, zFrontBot - (GF.FLOOR_Z + 1.5));
+      const maxDepthForAngle = maxCoveDrop / 1.48 + lipR;
+      const baseDepth = Math.min(
+        GF.LABEL_SHELF_DEPTH,
+        (GF.PITCH - GF.CLEARANCE_XY - 2 * wallT) * 0.34,
+        maxDepthForAngle,
+      );
+      if (baseDepth < 4.0) return null;
+
+      const maxFlareDepth = Math.min(2.2, baseDepth * 0.2);
+      const depthProbe = wallInner - wallSign * (baseDepth + maxFlareDepth);
+      const startWall: WallDir = isVerticalLabelWall ? 'south' : 'west';
+      const endWall: WallDir = isVerticalLabelWall ? 'north' : 'east';
+      const startWallOuter = seg.startCoord - R_OUT;
+      const endWallOuter = seg.endCoord + R_OUT;
+      // Adjacent corner is safe to attach wall-to-wall if un-notched at the shelf's inner corner
+      const startSafe =
+        !isWallNotched(startWall, bin.notches) ||
+        rimHeightOnWall(startWall, depthProbe, startWallOuter) >= zTop - 0.15;
+      const endSafe =
+        !isWallNotched(endWall, bin.notches) ||
+        rimHeightOnWall(endWall, depthProbe, endWallOuter) >= zTop - 0.15;
+
+      const touchStart = seg.leftConvex && startSafe;
+      const touchEnd = seg.rightConvex && endSafe;
+
+      const uLo = touchStart ? seg.startCoord - rEmbed : seg.startCoord + 1.2;
+      const uHi = touchEnd ? seg.endCoord + rEmbed : seg.endCoord - 1.2;
+      const span = uHi - uLo;
+      if (span < 8.0) return null;
+
+      const wingLen = seg.straightLen <= 40.0 ? Math.min(2.8, span * 0.12) : Math.min(8.0, span * 0.26);
+      const usableLo = touchStart ? seg.startCoord + 1.6 : uLo + wingLen + 0.5;
+      const usableHi = touchEnd ? seg.endCoord - 1.6 : uHi - wingLen - 0.5;
+      const usableW = usableHi - usableLo;
+
+      return {
+        seg,
+        wallInner,
+        zTop,
+        lipR,
+        zFrontBot,
+        maxCoveDrop,
+        baseDepth,
+        maxFlareDepth,
+        touchStart,
+        touchEnd,
+        uLo,
+        uHi,
+        span,
+        wingLen,
+        usableLo,
+        usableHi,
+        usableW,
+      };
+    });
+
+    let primaryLabelRunIdx = -1;
+    let bestRunW = -1;
+    runMeta.forEach((m, idx) => {
+      if (!m || m.usableW < 6.0) return;
+      if (
+        primaryLabelRunIdx === -1 ||
+        m.usableW > bestRunW + 0.1 ||
+        (Math.abs(m.usableW - bestRunW) <= 0.1 && m.seg.fixedCoord > runMeta[primaryLabelRunIdx]!.seg.fixedCoord)
+      ) {
+        primaryLabelRunIdx = idx;
+        bestRunW = m.usableW;
+      }
+    });
+
+    runMeta.forEach((m, sIdx) => {
+      if (!m) return;
+      const {
+        seg,
+        wallInner,
+        zTop,
+        lipR,
+        zFrontBot,
+        maxCoveDrop,
+        baseDepth,
+        maxFlareDepth,
+        touchStart,
+        touchEnd,
+        uLo,
+        uHi,
+        wingLen,
+        usableLo,
+        usableHi,
+        usableW,
+      } = m;
+
+      const cornerSegs = 6;
+      const flareLen = Math.min(6.5, (seg.endCoord - seg.startCoord) * 0.24);
+      const flareSegs = 6;
+      const wingSegs = 8;
+
+      // Optional recessed well carved directly into the flush shelf for non-AMS tactile printing
+      const pocketDepth = GF.LABEL_POCKET_DEPTH; // 0.55 mm
+      const pocketBevel = 0.25;
+      const pocketWallInset = lipInnerOverhang + 0.30;
+      const pocketFrontRim = 0.65;
+      const dPocketBack = wallInner - wallSign * pocketWallInset;
+      const dPocketBackIn = dPocketBack - wallSign * pocketBevel;
+      const dPocketFront = wallInner - wallSign * (baseDepth - lipR - pocketFrontRim);
+      const dPocketFrontIn = dPocketFront + wallSign * pocketBevel;
+      const pocketFloorDepth = wallSign * (dPocketBackIn - dPocketFrontIn);
+
+      const uPocketLo = Math.max(uLo + 1.0, usableLo - 0.2);
+      const uPocketHi = Math.min(uHi - 1.0, usableHi + 0.2);
+      const hasPocket =
+        wantRecessedPocket &&
+        sIdx === primaryLabelRunIdx &&
+        usableW >= 6.0 &&
+        pocketFloorDepth >= 3.6 &&
+        uPocketHi - uPocketLo >= 5.0;
+
+      // Exposed flat deck bounds for label placement (centered inside pocket when recessed, or exposed flat deck when flush)
+      const textWallEdge = hasPocket
+        ? dPocketBackIn - wallSign * 0.2
+        : wallInner - wallSign * (lipInnerOverhang + 0.45);
+      const textFrontEdge = hasPocket
+        ? dPocketFrontIn + wallSign * 0.2
+        : wallInner - wallSign * (baseDepth - lipR - 0.35);
+      const flatMin = Math.min(textWallEdge, textFrontEdge);
+      const flatMax = Math.max(textWallEdge, textFrontEdge);
+      const flatDepth = flatMax - flatMin;
+
+      const rawU: number[] = [];
+      if (touchStart) {
+        for (let i = 0; i <= cornerSegs; i++) {
+          const theta = (Math.PI / 2) * (1 - i / cornerSegs);
+          rawU.push(seg.startCoord - rEmbed * Math.sin(theta));
+        }
+        for (let i = 1; i <= flareSegs; i++) {
+          rawU.push(seg.startCoord + (flareLen * i) / flareSegs);
+        }
+      } else {
+        for (let i = 0; i <= wingSegs; i++) {
+          rawU.push(uLo + (wingLen * i) / wingSegs);
+        }
+      }
+
+      if (hasPocket) {
+        rawU.push(
+          uPocketLo - pocketBevel,
+          uPocketLo,
+          (uPocketLo + uPocketHi) / 2,
+          uPocketHi,
+          uPocketHi + pocketBevel,
+        );
+      }
+
+      if (touchEnd) {
+        for (let i = 0; i < flareSegs; i++) {
+          rawU.push(seg.endCoord - flareLen + (flareLen * i) / flareSegs);
+        }
+        for (let i = 0; i <= cornerSegs; i++) {
+          const theta = (Math.PI / 2) * (i / cornerSegs);
+          rawU.push(seg.endCoord + rEmbed * Math.sin(theta));
+        }
+      } else {
+        for (let i = 0; i <= wingSegs; i++) {
+          rawU.push(uHi - wingLen + (wingLen * i) / wingSegs);
+        }
+      }
+
+      const us = dedupeSortedX(rawU);
+      const lipArcSegs = 5;
+      const coveSegs = 10;
+      let minZBackBot = zFrontBot;
+
+      const profiles = us.map((u) => {
+        // Exact wall-hugging back coordinate along inner rounded corners
+        let dBack = wallInner + wallSign * wallEmbed;
+        if (touchStart && u < seg.startCoord) {
+          const du = Math.min(rEmbed, seg.startCoord - u);
+          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+        } else if (touchEnd && u > seg.endCoord) {
+          const du = Math.min(rEmbed, u - seg.endCoord);
+          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+        }
+        const dWallCurve =
+          wallSign > 0
+            ? Math.min(wallInner, dBack - wallEmbed)
+            : Math.max(wallInner, dBack + wallEmbed);
+
+        let localDepth = baseDepth;
+        if (touchStart) {
+          const distFromCorner = Math.max(0, u - seg.startCoord);
+          if (distFromCorner < flareLen) {
+            const t = 1 - distFromCorner / flareLen;
+            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
+            localDepth += maxFlareDepth * f * f;
+          }
+        } else if (u < uLo + wingLen) {
+          const t = Math.max(0, Math.min(1, (u - uLo) / wingLen));
+          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
+          localDepth *= wingScale;
+        }
+
+        if (touchEnd) {
+          const distFromCorner = Math.max(0, seg.endCoord - u);
+          if (distFromCorner < flareLen) {
+            const t = 1 - distFromCorner / flareLen;
+            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
+            localDepth += maxFlareDepth * f * f;
+          }
+        } else if (u > uHi - wingLen) {
+          const t = Math.max(0, Math.min(1, (uHi - u) / wingLen));
+          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
+          localDepth *= wingScale;
+        }
+
+        const dTip =
+          wallSign > 0
+            ? Math.min(dWallCurve - lipR * 1.4, wallInner - localDepth)
+            : Math.max(dWallCurve + lipR * 1.4, wallInner + localDepth);
+        const dLipCenter = dTip + wallSign * lipR;
+        const ddCove = Math.max(0.5, wallSign * (dWallCurve - dLipCenter));
+        const drop = Math.min(maxCoveDrop, ddCove * 1.48);
+        const zBackBot = zFrontBot - drop;
+        if (zBackBot < minZBackBot) minZBackBot = zBackBot;
+
+        // Top deck profile: flat flush deck or beveled recessed pocket well
+        const rawProfile: Array<[number, number]> = [[dBack, zTop]];
+        if (hasPocket) {
+          let pocketScale = 0;
+          if (u >= uPocketLo && u <= uPocketHi) {
+            pocketScale = 1;
+          } else if (u > uPocketLo - pocketBevel && u < uPocketLo) {
+            pocketScale = (u - (uPocketLo - pocketBevel)) / pocketBevel;
+          } else if (u > uPocketHi && u < uPocketHi + pocketBevel) {
+            pocketScale = (uPocketHi + pocketBevel - u) / pocketBevel;
+          }
+          const spanD = Math.max(0.4, wallSign * (dBack - dLipCenter));
+          const rawT1 = (wallSign * (dBack - dPocketBack)) / spanD;
+          const rawT2 = (wallSign * (dBack - dPocketBackIn)) / spanD;
+          const rawT3 = (wallSign * (dBack - dPocketFrontIn)) / spanD;
+          const rawT4 = (wallSign * (dBack - dPocketFront)) / spanD;
+          const fitsFullPocket = rawT1 > 0.03 && rawT4 < 0.985 && rawT3 - rawT2 > 0.08;
+          const [t1, t2, t3, t4] = fitsFullPocket
+            ? [rawT1, rawT2, rawT3, rawT4]
+            : [0.15, 0.25, 0.75, 0.85];
+          const zWell = zTop - pocketDepth * (fitsFullPocket ? pocketScale : 0);
+          rawProfile.push(
+            [dBack - wallSign * spanD * t1, zTop],
+            [dBack - wallSign * spanD * t2, zWell],
+            [dBack - wallSign * spanD * t3, zWell],
+            [dBack - wallSign * spanD * t4, zTop],
+          );
+        }
+        rawProfile.push([dLipCenter, zTop]);
+
+        const zLipMid = zTop - lipR;
+        for (let k = 1; k <= lipArcSegs; k++) {
+          const ang = Math.PI / 2 + (Math.PI * k) / lipArcSegs;
+          rawProfile.push([dLipCenter + wallSign * lipR * Math.cos(ang), zLipMid + lipR * Math.sin(ang)]);
+        }
+
+        const q0: [number, number] = [dLipCenter, zFrontBot];
+        const q1: [number, number] = [dLipCenter + wallSign * ddCove * 0.45, zFrontBot - drop * 0.33];
+        const q2: [number, number] = [dWallCurve, zFrontBot - drop * 0.73];
+        const q3: [number, number] = [dWallCurve, zBackBot];
+        for (let k = 1; k <= coveSegs; k++) {
+          rawProfile.push(evalCubicBezier2D(q0, q1, q2, q3, k / coveSegs));
+        }
+
+        rawProfile.push([dBack, zBackBot]);
+
+        // Ensure strictly CCW winding in (d, z) while keeping vertex 0 at (dBack, zTop)
+        const profile = wallSign > 0 ? rawProfile : [rawProfile[0], ...rawProfile.slice(1).reverse()];
+        const capAnchor: [number, number] | undefined = hasPocket
+          ? [dBack + (dLipCenter - dBack) * 0.35, zTop - lipR]
+          : undefined;
+        return { u, profile, capAnchor };
+      });
+
+      builder.beginComponent(sIdx === 0 ? 'label_shelf' : `label_shelf_${sIdx}`);
+      if (isVerticalLabelWall) {
+        builder.addLoftedXZ(
+          profiles.map(({ u, profile, capAnchor }) => ({ y: u, profileXZ: profile, capAnchor })),
+        );
+      } else {
+        builder.addLoftedYZ(
+          profiles.map(({ u, profile, capAnchor }) => ({ x: u, profileYZ: profile, capAnchor })),
+        );
+      }
+      builder.endComponent();
+
+      // Record exact 3D clearance envelope so dividers & South floor scoop never intersect the shelf
+      const shelfDepthMax = baseDepth + (touchStart || touchEnd ? maxFlareDepth : 0) + 0.4;
+      const dNearWall = wallInner + wallSign * embed;
+      const dFrontEdge = wallInner - wallSign * shelfDepthMax;
+      const dMin = Math.min(dNearWall, dFrontEdge);
+      const dMax = Math.max(dNearWall, dFrontEdge);
+      const uMin = Math.min(uLo, uHi) - 0.3;
+      const uMax = Math.max(uLo, uHi) + 0.3;
+      shelfEnvelope = {
+        x0: isVerticalLabelWall ? dMin : uMin,
+        x1: isVerticalLabelWall ? dMax : uMax,
+        y0: isVerticalLabelWall ? uMin : dMin,
+        y1: isVerticalLabelWall ? uMax : dMax,
+        zUnderShelf: minZBackBot - 0.4,
+        wall: labelWall,
+        runKey: seg.key,
+      };
+
+      if (sIdx === primaryLabelRunIdx && usableW >= 6.0 && flatDepth >= 3.4) {
+        bestLabelDeck = {
+          usableXLo: usableLo,
+          usableXHi: usableHi,
+          flatYMin: flatMin,
+          flatYMax: flatMax,
+          zTop: hasPocket ? zTop - pocketDepth : zTop,
+          wall: labelWall,
+          hasPocket,
+          fixedCoord: seg.fixedCoord,
+        };
+      }
+    });
+  }
+
+  // 2. Interior Grid Dividers (seam-safe, concave-corner-safe, per-span rim heights, stepped under label shelf)
+  const divsX = Math.max(1, Math.min(6, Math.round(bin.dividersX)));
+  const divsY = Math.max(1, Math.min(6, Math.round(bin.dividersY)));
+  const divHalfT = GF.DIVIDER_THICKNESS / 2;
+
+  const emitDividerWithShelfStep = (
+    baseName: string,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    fullTop: number,
+    isAlongY: boolean,
+  ): void => {
+    const se = shelfEnvelope;
+    const overlapsShelf =
+      se !== null && x1 > se.x0 && x0 < se.x1 && y1 > se.y0 && y0 < se.y1 && fullTop > se.zUnderShelf;
+
+    if (!overlapsShelf || !se) {
+      builder.beginComponent(baseName);
+      builder.addBox(x0, y0, GF.FLOOR_Z - embed, x1, y1, fullTop);
+      builder.endComponent();
+      return;
+    }
+
+    const underTop = Math.min(fullTop, se.zUnderShelf);
+    const canEmitUnder = underTop >= GF.FLOOR_Z + 2.0;
+
+    // Split along the divider's length axis so open portions keep full height while the under-shelf
+    // section seals the floor cleanly without colliding with the label shelf overhang.
+    if (isAlongY) {
+      const cuts: Array<{ lo: number; hi: number; top: number }> = [];
+      if (y0 < se.y0 - 0.5) {
+        cuts.push({ lo: y0, hi: Math.min(y1, se.y0), top: fullTop });
+      }
+      const midLo = Math.max(y0, se.y0);
+      const midHi = Math.min(y1, se.y1);
+      if (canEmitUnder && midHi - midLo >= 1.5) {
+        cuts.push({ lo: midLo, hi: midHi, top: underTop });
+      }
+      if (y1 > se.y1 + 0.5) {
+        cuts.push({ lo: Math.max(y0, se.y1), hi: y1, top: fullTop });
+      }
+      cuts.forEach((part, pIdx) => {
+        if (part.hi - part.lo < 1.5) return;
+        builder.beginComponent(pIdx === 0 ? baseName : `${baseName}_p${pIdx}`);
+        builder.addBox(x0, part.lo, GF.FLOOR_Z - embed, x1, part.hi, part.top);
+        builder.endComponent();
+      });
+    } else {
+      const cuts: Array<{ lo: number; hi: number; top: number }> = [];
+      if (x0 < se.x0 - 0.5) {
+        cuts.push({ lo: x0, hi: Math.min(x1, se.x0), top: fullTop });
+      }
+      const midLo = Math.max(x0, se.x0);
+      const midHi = Math.min(x1, se.x1);
+      if (canEmitUnder && midHi - midLo >= 1.5) {
+        cuts.push({ lo: midLo, hi: midHi, top: underTop });
+      }
+      if (x1 > se.x1 + 0.5) {
+        cuts.push({ lo: Math.max(x0, se.x1), hi: x1, top: fullTop });
+      }
+      cuts.forEach((part, pIdx) => {
+        if (part.hi - part.lo < 1.5) return;
+        builder.beginComponent(pIdx === 0 ? baseName : `${baseName}_p${pIdx}`);
+        builder.addBox(part.lo, y0, GF.FLOOR_Z - embed, part.hi, y1, part.top);
+        builder.endComponent();
+      });
+    }
+  };
+
+  if (divsX > 1) {
+    for (let d = 1; d < divsX; d++) {
+      const dx = -innerHx + (innerX * d) / divsX;
+      const xLoDiv = dx - divHalfT;
+      const xHiDiv = dx + divHalfT;
+      const gxL = Math.floor(xLoDiv / GF.PITCH + gridX / 2);
+      const gxR = Math.floor(xHiDiv / GF.PITCH + gridX / 2);
+      if (gxL < 0 || gxR >= gridX) continue;
+
+      const spans: Array<[number, number]> = [];
+      let spanStart: number | null = null;
+      let spanEnd: number | null = null;
+
+      for (let gy = 0; gy < gridY; gy++) {
+        let allOccupied = true;
+        for (let gx = gxL; gx <= gxR; gx++) {
+          if (!hasCell(gx, gy)) {
+            allOccupied = false;
+            break;
+          }
+        }
+        const clearsLeftWall =
+          hasCell(gxL - 1, gy) || xLoDiv >= gridXMm(gxL) + c + wallT + 0.6;
+        const clearsRightWall =
+          hasCell(gxR + 1, gy) || xHiDiv <= gridXMm(gxR + 1) - (c + wallT + 0.6);
+        const insideX = allOccupied && clearsLeftWall && clearsRightWall;
+
+        if (insideX) {
+          let openBelow = true;
+          let openAbove = true;
+          for (let gx = gxL; gx <= gxR; gx++) {
+            if (!hasCell(gx, gy - 1)) openBelow = false;
+            if (!hasCell(gx, gy + 1)) openAbove = false;
+          }
+          // Concave corner guards: don't extend into a diagonal exterior wall fillet
+          if (openBelow) {
+            if (xLoDiv < gridXMm(gxL) + c + wallT + 0.6 && !hasCell(gxL - 1, gy - 1)) openBelow = false;
+            if (xHiDiv > gridXMm(gxR + 1) - (c + wallT + 0.6) && !hasCell(gxR + 1, gy - 1)) openBelow = false;
+          }
+          if (openAbove) {
+            if (xLoDiv < gridXMm(gxL) + c + wallT + 0.6 && !hasCell(gxL - 1, gy + 1)) openAbove = false;
+            if (xHiDiv > gridXMm(gxR + 1) - (c + wallT + 0.6) && !hasCell(gxR + 1, gy + 1)) openAbove = false;
+          }
+
+          const yLo = openBelow ? gridYMm(gy) : gridYMm(gy) + c + wallT - embed;
+          const yHi = openAbove ? gridYMm(gy + 1) : gridYMm(gy + 1) - c - wallT + embed;
+
+          if (spanStart === null) {
+            spanStart = yLo;
+            spanEnd = yHi;
+          } else if (openBelow) {
+            spanEnd = yHi;
+          } else {
+            spans.push([spanStart, spanEnd!]);
+            spanStart = yLo;
+            spanEnd = yHi;
+          }
+          if (!openAbove && spanStart !== null && spanEnd !== null) {
+            spans.push([spanStart, spanEnd]);
+            spanStart = null;
+            spanEnd = null;
+          }
+        } else if (spanStart !== null && spanEnd !== null) {
+          spans.push([spanStart, spanEnd]);
+          spanStart = null;
+          spanEnd = null;
+        }
+      }
+      if (spanStart !== null && spanEnd !== null) {
+        spans.push([spanStart, spanEnd]);
+      }
+
+      spans.forEach(([y0, y1], sIdx) => {
+        if (y1 - y0 < 6.0) return;
+        const southRim = rimHeightOnWall('south', dx, y0 - wallT + embed);
+        const northRim = rimHeightOnWall('north', dx, y1 + wallT - embed);
+        const divTop = Math.max(GF.FLOOR_Z + 3.0, Math.min(maxInteriorTop, southRim - 0.8, northRim - 0.8));
+        emitDividerWithShelfStep(`divider_x_${d}_${sIdx}`, xLoDiv, y0, xHiDiv, y1, divTop, true);
+      });
+    }
+  }
+
+  if (divsY > 1) {
+    for (let d = 1; d < divsY; d++) {
+      const dy = -innerHy + (innerY * d) / divsY;
+      const yLoDiv = dy - divHalfT;
+      const yHiDiv = dy + divHalfT;
+      const gyL = Math.floor(yLoDiv / GF.PITCH + gridY / 2);
+      const gyR = Math.floor(yHiDiv / GF.PITCH + gridY / 2);
+      if (gyL < 0 || gyR >= gridY) continue;
+
+      const spans: Array<[number, number]> = [];
+      let spanStart: number | null = null;
+      let spanEnd: number | null = null;
+
+      for (let gx = 0; gx < gridX; gx++) {
+        let allOccupied = true;
+        for (let gy = gyL; gy <= gyR; gy++) {
+          if (!hasCell(gx, gy)) {
+            allOccupied = false;
+            break;
+          }
+        }
+        const clearsBotWall =
+          hasCell(gx, gyL - 1) || yLoDiv >= gridYMm(gyL) + c + wallT + 0.6;
+        const clearsTopWall =
+          hasCell(gx, gyR + 1) || yHiDiv <= gridYMm(gyR + 1) - (c + wallT + 0.6);
+        const insideY = allOccupied && clearsBotWall && clearsTopWall;
+
+        if (insideY) {
+          let openLeft = true;
+          let openRight = true;
+          for (let gy = gyL; gy <= gyR; gy++) {
+            if (!hasCell(gx - 1, gy)) openLeft = false;
+            if (!hasCell(gx + 1, gy)) openRight = false;
+          }
+          if (openLeft) {
+            if (yLoDiv < gridYMm(gyL) + c + wallT + 0.6 && !hasCell(gx - 1, gyL - 1)) openLeft = false;
+            if (yHiDiv > gridYMm(gyR + 1) - (c + wallT + 0.6) && !hasCell(gx - 1, gyR + 1)) openLeft = false;
+          }
+          if (openRight) {
+            if (yLoDiv < gridYMm(gyL) + c + wallT + 0.6 && !hasCell(gx + 1, gyL - 1)) openRight = false;
+            if (yHiDiv > gridYMm(gyR + 1) - (c + wallT + 0.6) && !hasCell(gx + 1, gyR + 1)) openRight = false;
+          }
+
+          const xLo = openLeft ? gridXMm(gx) : gridXMm(gx) + c + wallT - embed;
+          const xHi = openRight ? gridXMm(gx + 1) : gridXMm(gx + 1) - c - wallT + embed;
+
+          if (spanStart === null) {
+            spanStart = xLo;
+            spanEnd = xHi;
+          } else if (openLeft) {
+            spanEnd = xHi;
+          } else {
+            spans.push([spanStart, spanEnd!]);
+            spanStart = xLo;
+            spanEnd = xHi;
+          }
+          if (!openRight && spanStart !== null && spanEnd !== null) {
+            spans.push([spanStart, spanEnd]);
+            spanStart = null;
+            spanEnd = null;
+          }
+        } else if (spanStart !== null && spanEnd !== null) {
+          spans.push([spanStart, spanEnd]);
+          spanStart = null;
+          spanEnd = null;
+        }
+      }
+      if (spanStart !== null && spanEnd !== null) {
+        spans.push([spanStart, spanEnd]);
+      }
+
+      spans.forEach(([x0, x1], sIdx) => {
+        if (x1 - x0 < 6.0) return;
+        const westRim = rimHeightOnWall('west', dy, x0 - wallT + embed);
+        const eastRim = rimHeightOnWall('east', dy, x1 + wallT - embed);
+        const divTop = Math.max(GF.FLOOR_Z + 3.0, Math.min(maxInteriorTop, eastRim - 0.8, westRim - 0.8));
+        emitDividerWithShelfStep(`divider_y_${d}_${sIdx}`, x0, yLoDiv, x1, yHiDiv, divTop, false);
+      });
+    }
+  }
+
+  // 3. Front Floor Scoop (-Y wall clean circular quarter-fillet)
   if (bin.floorScoop && bodyHeight - GF.FLOOR_Z > 5.5) {
     const southRuns = straightRunsInfo.filter((s) => s.wall === 'south');
     const fullSpan = bin.floorScoopFull !== false;
@@ -1279,11 +1785,14 @@ export function generateBinMesh(
       if (seg.endCoord - seg.startCoord < 6.0) return;
       const wallInnerY = -seg.fixedCoord + wallT;
 
-      // Respect bin height and any South wall finger notch so the fillet never reaches the rim
-      let maxRByHeight = Math.max(3.2, availH - 1.6);
+      // Respect bin height, any South wall finger notch, and any South label shelf so the fillet never collides
+      let maxRByHeight = availH - 2.0;
       if (bin.notches.south) {
-        const midRim = rimHeightOnWall('south', (seg.startCoord + seg.endCoord) / 2);
-        maxRByHeight = Math.min(maxRByHeight, Math.max(3.0, midRim - GF.FLOOR_Z - 2.0));
+        const midRim = rimHeightOnWall('south', (seg.startCoord + seg.endCoord) / 2, -seg.fixedCoord);
+        maxRByHeight = Math.min(maxRByHeight, midRim - GF.FLOOR_Z - 2.2);
+      }
+      if (shelfEnvelope && shelfEnvelope.wall === 'south' && shelfEnvelope.runKey === seg.key) {
+        maxRByHeight = Math.min(maxRByHeight, shelfEnvelope.zUnderShelf - GF.FLOOR_Z - 0.8);
       }
       const scoopR = Math.min(requestedR, maxByDepth, maxRByHeight);
       if (scoopR < 3.0) return;
@@ -1389,293 +1898,10 @@ export function generateBinMesh(
     });
   }
 
-  // 3. Label Shelf (user-selected side, or short side when labelSide === 'auto')
-  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
-  const trimmedLabel = (bin.labelText ?? '').trim();
-  const wantRecessedPocket = activeStyle.mode === 'recessed' && trimmedLabel.length > 0;
-  const labelWall = getLabelShelfWall(bin);
-  const isVerticalLabelWall = labelWall === 'east' || labelWall === 'west';
-  const wallSign: 1 | -1 = labelWall === 'north' || labelWall === 'east' ? 1 : -1;
-  const hasActiveLabelWallNotch =
-    isWallNotched(labelWall, bin.notches) &&
-    straightRunsInfo.some((s) => s.wall === labelWall && s.straightLen >= MIN_NOTCH_STRAIGHT_LEN);
-  const labelShelfSuppressed = bin.labelShelf && hasActiveLabelWallNotch;
-  let bestLabelDeck: (LabelShelfDeckBounds & { fixedCoord: number }) | null = null;
-  if (bin.labelShelf && !labelShelfSuppressed && bodyHeight - GF.FLOOR_Z > 12) {
-    const targetRuns = straightRunsInfo.filter((s) => s.wall === labelWall);
-    const fullSpan = bin.labelShelfFull !== false;
-    const lipInnerOverhang = bin.stackable ? GF.LIP_SHELF_INSET - wallT : 0;
-
-    targetRuns.forEach((seg, sIdx) => {
-      if (seg.endCoord - seg.startCoord < 8.0) return;
-      const wallOuter = wallSign * seg.fixedCoord;
-      const wallInner = wallOuter - wallSign * wallT;
-      // Flush with the stacking lip shelf (z = bodyHeight) — eliminates the overhanging shadow slot
-      const zTop = bodyHeight;
-      const shelfT = GF.LABEL_SHELF_THICKNESS; // 1.6 mm
-      const lipR = shelfT * 0.5; // 0.8 mm smooth semicircular bullnose lip
-      const zFrontBot = zTop - shelfT;
-      const maxCoveDrop = Math.max(3.0, zFrontBot - (GF.FLOOR_Z + 1.5));
-
-      // Keep underside cove strictly >= 46° everywhere (100% support-free FDM printing)
-      const maxDepthForAngle = maxCoveDrop / 1.48 + lipR;
-      const baseDepth = Math.min(
-        GF.LABEL_SHELF_DEPTH,
-        (GF.PITCH - GF.CLEARANCE_XY - 2 * wallT) * 0.34,
-        maxDepthForAngle,
-      );
-      if (baseDepth < 4.0) return;
-
-      // Check whether adjacent perpendicular side notches dip below zTop near the label wall
-      const depthProbe = wallInner - wallSign * baseDepth;
-      const startWall: WallDir = isVerticalLabelWall ? 'south' : 'west';
-      const endWall: WallDir = isVerticalLabelWall ? 'north' : 'east';
-      const startSafe = !isWallNotched(startWall, bin.notches) || rimHeightOnWall(startWall, depthProbe) >= zTop + 0.4;
-      const endSafe = !isWallNotched(endWall, bin.notches) || rimHeightOnWall(endWall, depthProbe) >= zTop + 0.4;
-
-      const touchStart = fullSpan && seg.leftConvex && startSafe;
-      const touchEnd = fullSpan && seg.rightConvex && endSafe;
-
-      let uLo: number;
-      let uHi: number;
-      if (fullSpan) {
-        uLo = touchStart ? seg.startCoord - rEmbed : seg.startCoord + 1.2;
-        uHi = touchEnd ? seg.endCoord + rEmbed : seg.endCoord - 1.2;
-      } else {
-        // Centered organic label tab (generous width on 1-unit walls so text remains crisp)
-        const midU = (seg.startCoord + seg.endCoord) / 2;
-        const tabW =
-          seg.straightLen <= 40.0
-            ? seg.straightLen - 1.2
-            : Math.min(seg.straightLen - 1.0, Math.max(26, seg.straightLen * 0.64));
-        uLo = midU - tabW / 2;
-        uHi = midU + tabW / 2;
-      }
-
-      const span = uHi - uLo;
-      if (span < 8.0) return;
-
-      const cornerSegs = 6;
-      const flareLen = Math.min(6.5, (seg.endCoord - seg.startCoord) * 0.24);
-      const flareSegs = 6;
-      const wingLen = seg.straightLen <= 40.0 ? Math.min(2.8, span * 0.12) : Math.min(8.0, span * 0.26);
-      const wingSegs = 8;
-
-      // Exposed flat deck bounds for label placement (staying clear of stacking lip overhang)
-      const usableLo = touchStart ? seg.startCoord + 1.6 : uLo + wingLen + 0.5;
-      const usableHi = touchEnd ? seg.endCoord - 1.6 : uHi - wingLen - 0.5;
-      const usableW = usableHi - usableLo;
-      const wallClearMargin = lipInnerOverhang + 0.45;
-      const frontClearMargin = lipR + 0.35;
-      const wallClear = wallInner - wallSign * wallClearMargin;
-      const frontClear = wallInner - wallSign * (baseDepth - frontClearMargin);
-      const flatMin = Math.min(wallClear, frontClear);
-      const flatMax = Math.max(wallClear, frontClear);
-      const flatDepth = flatMax - flatMin;
-
-      // Optional recessed well carved directly into the flush shelf for non-AMS tactile printing
-      const pocketDepth = GF.LABEL_POCKET_DEPTH; // 0.55 mm
-      const pocketBevel = 0.25;
-      const uPocketLo = Math.max(uLo + 1.0, usableLo - 0.2);
-      const uPocketHi = Math.min(uHi - 1.0, usableHi + 0.2);
-      const hasPocket =
-        wantRecessedPocket &&
-        usableW >= 6.0 &&
-        flatDepth >= 4.0 &&
-        uPocketHi - uPocketLo >= 5.0;
-
-      const dPocketBack = wallInner - wallSign * (lipInnerOverhang + 0.25);
-      const dPocketBackIn = dPocketBack - wallSign * pocketBevel;
-      const dPocketFront = wallInner - wallSign * (baseDepth - lipR - 0.30);
-      const dPocketFrontIn = dPocketFront + wallSign * pocketBevel;
-
-      const rawU: number[] = [];
-      if (touchStart) {
-        for (let i = 0; i <= cornerSegs; i++) {
-          const theta = (Math.PI / 2) * (1 - i / cornerSegs);
-          rawU.push(seg.startCoord - rEmbed * Math.sin(theta));
-        }
-        for (let i = 1; i <= flareSegs; i++) {
-          rawU.push(seg.startCoord + (flareLen * i) / flareSegs);
-        }
-      } else {
-        for (let i = 0; i <= wingSegs; i++) {
-          rawU.push(uLo + (wingLen * i) / wingSegs);
-        }
-      }
-
-      if (hasPocket) {
-        rawU.push(uPocketLo - pocketBevel, uPocketLo, uPocketHi, uPocketHi + pocketBevel);
-      }
-
-      if (touchEnd) {
-        for (let i = 0; i < flareSegs; i++) {
-          rawU.push(seg.endCoord - flareLen + (flareLen * i) / flareSegs);
-        }
-        for (let i = 0; i <= cornerSegs; i++) {
-          const theta = (Math.PI / 2) * (i / cornerSegs);
-          rawU.push(seg.endCoord + rEmbed * Math.sin(theta));
-        }
-      } else {
-        for (let i = 0; i <= wingSegs; i++) {
-          rawU.push(uHi - wingLen + (wingLen * i) / wingSegs);
-        }
-      }
-
-      const us = dedupeSortedX(rawU);
-      const lipArcSegs = 5;
-      const coveSegs = 10;
-      const maxFlareDepth = Math.min(2.2, baseDepth * 0.2);
-
-      const profiles = us.map((u) => {
-        // Exact wall-hugging back coordinate along inner rounded corners
-        let dBack = wallInner + wallSign * wallEmbed;
-        if (touchStart && u < seg.startCoord) {
-          const du = Math.min(rEmbed, seg.startCoord - u);
-          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
-        } else if (touchEnd && u > seg.endCoord) {
-          const du = Math.min(rEmbed, u - seg.endCoord);
-          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
-        }
-        const dWallCurve =
-          wallSign > 0
-            ? Math.min(wallInner, dBack - wallEmbed)
-            : Math.max(wallInner, dBack + wallEmbed);
-
-        let localDepth = baseDepth;
-        if (touchStart) {
-          const distFromCorner = Math.max(0, u - seg.startCoord);
-          if (distFromCorner < flareLen) {
-            const t = 1 - distFromCorner / flareLen;
-            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
-            localDepth += maxFlareDepth * f * f;
-          }
-        } else if (u < uLo + wingLen) {
-          const t = Math.max(0, Math.min(1, (u - uLo) / wingLen));
-          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
-          localDepth *= wingScale;
-        }
-
-        if (touchEnd) {
-          const distFromCorner = Math.max(0, seg.endCoord - u);
-          if (distFromCorner < flareLen) {
-            const t = 1 - distFromCorner / flareLen;
-            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
-            localDepth += maxFlareDepth * f * f;
-          }
-        } else if (u > uHi - wingLen) {
-          const t = Math.max(0, Math.min(1, (uHi - u) / wingLen));
-          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
-          localDepth *= wingScale;
-        }
-
-        const dTip =
-          wallSign > 0
-            ? Math.min(dWallCurve - lipR * 1.4, wallInner - localDepth)
-            : Math.max(dWallCurve + lipR * 1.4, wallInner + localDepth);
-        const dLipCenter = dTip + wallSign * lipR;
-        const ddCove = Math.max(0.5, wallSign * (dWallCurve - dLipCenter));
-        const drop = Math.min(maxCoveDrop, ddCove * 1.48);
-        const zBackBot = zFrontBot - drop;
-
-        // Top deck profile: flat flush deck or beveled recessed pocket well
-        const rawProfile: Array<[number, number]> = [[dBack, zTop]];
-        if (hasPocket) {
-          let pocketScale = 0;
-          if (u >= uPocketLo && u <= uPocketHi) {
-            pocketScale = 1;
-          } else if (u > uPocketLo - pocketBevel && u < uPocketLo) {
-            pocketScale = (u - (uPocketLo - pocketBevel)) / pocketBevel;
-          } else if (u > uPocketHi && u < uPocketHi + pocketBevel) {
-            pocketScale = (uPocketHi + pocketBevel - u) / pocketBevel;
-          }
-          const spanD = Math.max(0.4, wallSign * (dBack - dLipCenter));
-          const rawT1 = (wallSign * (dBack - dPocketBack)) / spanD;
-          const rawT2 = (wallSign * (dBack - dPocketBackIn)) / spanD;
-          const rawT3 = (wallSign * (dBack - dPocketFrontIn)) / spanD;
-          const rawT4 = (wallSign * (dBack - dPocketFront)) / spanD;
-          const fitsFullPocket = rawT1 > 0.04 && rawT4 < 0.96 && rawT3 - rawT2 > 0.08;
-          const [t1, t2, t3, t4] = fitsFullPocket
-            ? [rawT1, rawT2, rawT3, rawT4]
-            : [0.15, 0.25, 0.75, 0.85];
-          const zWell = zTop - pocketDepth * (fitsFullPocket ? pocketScale : 0);
-          rawProfile.push(
-            [dBack - wallSign * spanD * t1, zTop],
-            [dBack - wallSign * spanD * t2, zWell],
-            [dBack - wallSign * spanD * t3, zWell],
-            [dBack - wallSign * spanD * t4, zTop],
-          );
-        }
-        rawProfile.push([dLipCenter, zTop]);
-
-        const zLipMid = zTop - lipR;
-        for (let k = 1; k <= lipArcSegs; k++) {
-          const ang = Math.PI / 2 + (Math.PI * k) / lipArcSegs;
-          rawProfile.push([dLipCenter + wallSign * lipR * Math.cos(ang), zLipMid + lipR * Math.sin(ang)]);
-        }
-
-        const q0: [number, number] = [dLipCenter, zFrontBot];
-        const q1: [number, number] = [dLipCenter + wallSign * ddCove * 0.45, zFrontBot - drop * 0.33];
-        const q2: [number, number] = [dWallCurve, zFrontBot - drop * 0.73];
-        const q3: [number, number] = [dWallCurve, zBackBot];
-        for (let k = 1; k <= coveSegs; k++) {
-          rawProfile.push(evalCubicBezier2D(q0, q1, q2, q3, k / coveSegs));
-        }
-
-        rawProfile.push([dBack, zBackBot]);
-
-        // Ensure strictly CCW winding in (d, z) while keeping vertex 0 at (dBack, zTop)
-        const profile = wallSign > 0 ? rawProfile : [rawProfile[0], ...rawProfile.slice(1).reverse()];
-        const capAnchor: [number, number] | undefined = hasPocket
-          ? [dBack + (dLipCenter - dBack) * 0.35, zTop - lipR]
-          : undefined;
-        return { u, profile, capAnchor };
-      });
-
-      builder.beginComponent(sIdx === 0 ? 'label_shelf' : `label_shelf_${sIdx}`);
-      if (isVerticalLabelWall) {
-        builder.addLoftedXZ(
-          profiles.map(({ u, profile, capAnchor }) => ({ y: u, profileXZ: profile, capAnchor })),
-        );
-      } else {
-        builder.addLoftedYZ(
-          profiles.map(({ u, profile, capAnchor }) => ({ x: u, profileYZ: profile, capAnchor })),
-        );
-      }
-      builder.endComponent();
-
-      // Track the widest safe flat deck across targetRuns for 3D label placement
-      if (usableW >= 6.0 && flatDepth >= 3.4) {
-        const prevW = bestLabelDeck ? bestLabelDeck.usableXHi - bestLabelDeck.usableXLo : -1;
-        if (
-          !bestLabelDeck ||
-          usableW > prevW + 0.1 ||
-          (Math.abs(usableW - prevW) <= 0.1 && seg.fixedCoord > bestLabelDeck.fixedCoord)
-        ) {
-          bestLabelDeck = {
-            usableXLo: usableLo,
-            usableXHi: usableHi,
-            flatYMin: flatMin,
-            flatYMax: flatMax,
-            zTop: hasPocket ? zTop - pocketDepth : zTop,
-            wall: labelWall,
-            fixedCoord: seg.fixedCoord,
-          };
-        }
-      }
-    });
-  }
-
-  void cornerInset;
-
   let mesh = builder.build();
 
   // 4. Optional Uniform 3D Label Text (Flush AMS inlay or Recessed tactile relief)
-  if (
-    bestLabelDeck &&
-    trimmedLabel.length > 0 &&
-    (activeStyle.mode === 'flush' || activeStyle.mode === 'recessed')
-  ) {
+  if (bestLabelDeck && trimmedLabel.length > 0) {
     const textMesh = generateLabelTextMesh(trimmedLabel, bestLabelDeck, activeStyle);
     if (textMesh) {
       mesh = mergeMeshes([mesh, textMesh]);
@@ -1763,24 +1989,66 @@ export function mergeMeshes(meshes: TriangleMesh[]): TriangleMesh {
   let idxOffset = 0;
   let vertBase = 0;
 
-  for (const m of meshes) {
+  for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+    const m = meshes[mIdx];
     positions.set(m.positions, posOffset);
     for (let i = 0; i < m.indices.length; i++) {
       indices[idxOffset + i] = m.indices[i] + vertBase;
     }
-    if (m.components) {
+    if (m.components && m.components.length > 0) {
       for (const comp of m.components) {
+        if (comp.indexCount <= 0) continue;
         components.push({
           name: comp.name,
           indexStart: comp.indexStart + idxOffset,
           indexCount: comp.indexCount,
         });
       }
+    } else if (m.indices.length > 0) {
+      components.push({
+        name: `merged_${mIdx}`,
+        indexStart: idxOffset,
+        indexCount: m.indices.length,
+      });
     }
     posOffset += m.positions.length;
     idxOffset += m.indices.length;
     vertBase += m.positions.length / 3;
   }
 
-  return { positions, indices, components };
+  return { positions, indices, components: components.length > 0 ? components : undefined };
+}
+
+/**
+ * Canonical cache key covering EVERY geometric parameter of a Gridfinity bin.
+ * Excludes non-geometric fields (name, color, quantity, drawer placement, layer).
+ */
+export function getBinGeometryCacheKey(
+  bin: BinConfig,
+  heightSystem: HeightSystem,
+  labelStyle?: LabelStyleConfig,
+): string {
+  const ls = labelStyle ?? DEFAULT_LABEL_STYLE;
+  const trimmedLabel = bin.labelText.trim();
+  const labelPart = bin.labelShelf
+    ? `ls1:${bin.labelSide}:${bin.labelSegmentKey ?? ''}:${trimmedLabel}:${ls.mode}:${ls.embossHeightMm}`
+    : 'ls0';
+  const scoopPart = bin.floorScoop
+    ? `sc1:${bin.floorScoopFull ? 1 : 0}:${bin.floorScoopRadius}`
+    : 'sc0';
+  return [
+    shapeCellsKey(bin),
+    heightSystem,
+    bin.heightPreset,
+    bin.useCustomU ? `u${Math.max(2, Math.min(12, Math.round(bin.customU)))}` : 'p',
+    bin.stackable ? 1 : 0,
+    bin.notches.north ? 1 : 0,
+    bin.notches.south ? 1 : 0,
+    bin.notches.east ? 1 : 0,
+    bin.notches.west ? 1 : 0,
+    bin.dividersX,
+    bin.dividersY,
+    scoopPart,
+    labelPart,
+  ].join('|');
 }

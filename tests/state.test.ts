@@ -99,11 +99,13 @@ describe('Project State Sanitizer', () => {
     expect(clean.baseplate.includeSpacers).toBe(false);
     expect(clean.baseplate.spacerAlignment).toBe('centered');
     expect(clean.labelStyle.mode).toBe('flush');
-    expect(clean.labelStyle.align).toBe('center');
-    expect(clean.labelStyle.fontSizeMm).toBe(7);
     expect(clean.labelStyle.embossHeightMm).toBe(0.5);
-    expect(sanitizeProjectState({ labelStyle: { mode: 'recessed' } }).labelStyle.mode).toBe('recessed');
+    expect(sanitizeProjectState({ labelStyle: { mode: 'recessed', embossHeightMm: 0.4 } }).labelStyle).toEqual({
+      mode: 'recessed',
+      embossHeightMm: 0.4,
+    });
     expect(sanitizeProjectState({ labelStyle: { mode: 'embossed' } }).labelStyle.mode).toBe('flush');
+    expect(sanitizeProjectState({ labelStyle: { mode: 'flat' } }).labelStyle.mode).toBe('flush');
     expect(clean.bins[0].id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
     expect(clean.bins[0].drawerLayer).toBe(0);
     expect(clean.bins[0].labelText).toBe('M3 BOLTS');
@@ -145,22 +147,20 @@ describe('Project State Sanitizer', () => {
     expect(clean.bins[2].notches).toEqual({ north: false, south: false, east: true, west: true });
   });
 
-  it('always assigns default orange to Single-Bin and cycles palette colors for Multi-Bin', () => {
+  it('preserves valid saved filament hex colors while falling back to cycled palette for missing/invalid colors', () => {
     const clean = sanitizeProjectState({
       mode: 'single',
       singleBin: { gridX: 2, gridY: 2, color: '#54575c' },
       bins: [
         { id: 'b1', gridX: 2, gridY: 2, color: '#54575c' },
-        { id: 'b2', gridX: 2, gridY: 1, color: '#54575c' },
-        { id: 'b3', gridX: 1, gridY: 2, color: '#54575c' },
+        { id: 'b2', gridX: 2, gridY: 1, color: 'not-a-color' },
+        { id: 'b3', gridX: 1, gridY: 2 },
       ],
     });
 
-    // Single mode always uses default orange (FILAMENT_COLORS[0])
-    expect(clean.singleBin.color).toBe(FILAMENT_COLORS[0]);
-    // Multi mode cycles through FILAMENT_COLORS automatically
+    expect(clean.singleBin.color).toBe('#54575c');
     expect(clean.bins.map((b) => b.color)).toEqual([
-      FILAMENT_COLORS[0],
+      '#54575c',
       FILAMENT_COLORS[1],
       FILAMENT_COLORS[2],
     ]);
@@ -170,5 +170,38 @@ describe('Project State Sanitizer', () => {
     expect(pickNextBinColor([{ color: FILAMENT_COLORS[0] }])).toBe(FILAMENT_COLORS[1]);
     expect(pickNextBinColor([{ color: FILAMENT_COLORS[0] }, { color: FILAMENT_COLORS[2] }])).toBe(FILAMENT_COLORS[3]);
     expect(pickNextBinColor([{ color: FILAMENT_COLORS[FILAMENT_COLORS.length - 1] }])).toBe(FILAMENT_COLORS[0]);
+  });
+
+  it('unplaces out-of-bounds drawer coordinates and strips invalid labelSegmentKey values during sanitization', () => {
+    const clean = sanitizeProjectState({
+      mode: 'multi',
+      drawerWidthMm: 168, // 4 cols
+      drawerDepthMm: 126, // 3 rows
+      bins: [
+        {
+          id: 'oob-bin',
+          gridX: 2,
+          gridY: 2,
+          drawerX: 10,
+          drawerY: 10,
+          labelSegmentKey: 'north:9,9-12,9',
+        },
+        {
+          id: 'valid-bin',
+          gridX: 2,
+          gridY: 2,
+          drawerX: 1,
+          drawerY: 1,
+          labelSegmentKey: 'north:2,2-0,2',
+        },
+      ],
+    });
+
+    expect(clean.bins[0].drawerX).toBeNull();
+    expect(clean.bins[0].drawerY).toBeNull();
+    expect(clean.bins[0].labelSegmentKey).toBeUndefined();
+    expect(clean.bins[1].drawerX).toBe(1);
+    expect(clean.bins[1].drawerY).toBe(1);
+    expect(clean.bins[1].labelSegmentKey).toBe('north:2,2-0,2');
   });
 });

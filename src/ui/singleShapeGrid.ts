@@ -286,6 +286,11 @@ export function renderSingleShapeGrid(
     const hasE = occupiedSet.has(cellKey(ax + 1, ay));
     const hasW = occupiedSet.has(cellKey(ax - 1, ay));
 
+    const longN = !hasN && ((hasW && !occupiedSet.has(cellKey(ax - 1, ay + 1))) || (hasE && !occupiedSet.has(cellKey(ax + 1, ay + 1))));
+    const longS = !hasS && ((hasW && !occupiedSet.has(cellKey(ax - 1, ay - 1))) || (hasE && !occupiedSet.has(cellKey(ax + 1, ay - 1))));
+    const longE = !hasE && ((hasN && !occupiedSet.has(cellKey(ax + 1, ay + 1))) || (hasS && !occupiedSet.has(cellKey(ax + 1, ay - 1))));
+    const longW = !hasW && ((hasN && !occupiedSet.has(cellKey(ax - 1, ay + 1))) || (hasS && !occupiedSet.has(cellKey(ax - 1, ay - 1))));
+
     const piece = document.createElement('div');
     piece.className = 'drawer-bin-cell single-shape-piece selected';
     piece.dataset.cellX = String(ax);
@@ -299,10 +304,10 @@ export function renderSingleShapeGrid(
     piece.style.setProperty('--tile-color', bin.color);
 
     const notchHtml = [
-      !hasN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
-      !hasS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
-      !hasE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
-      !hasW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
+      longN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
+      longS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
+      longE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
+      longW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
     ].join('');
 
     const isAnchor = cellKey(ax, ay) === anchorAbsKey;

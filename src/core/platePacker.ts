@@ -137,15 +137,21 @@ class MaxRectsPlate<T> {
       for (let j = 0; j < this.freeRects.length; j++) {
         if (i === j) continue;
         const b = this.freeRects[j];
-        if (
+        const aInB =
           a.x >= b.x - 1e-6 &&
           a.y >= b.y - 1e-6 &&
           a.x + a.w <= b.x + b.w + 1e-6 &&
-          a.y + a.h <= b.y + b.h + 1e-6
-        ) {
-          contained = true;
-          break;
-        }
+          a.y + a.h <= b.y + b.h + 1e-6;
+        if (!aInB) continue;
+        const bInA =
+          b.x >= a.x - 1e-6 &&
+          b.y >= a.y - 1e-6 &&
+          b.x + b.w <= a.x + a.w + 1e-6 &&
+          b.y + b.h <= a.y + a.h + 1e-6;
+        // If two free rects are equal, keep the earlier index (i < j) and drop the duplicate
+        if (bInA && i < j) continue;
+        contained = true;
+        break;
       }
       if (!contained) pruned.push(a);
     }
@@ -286,13 +292,20 @@ export function packProjectPartsOntoPlates(
 
   for (const bin of bins) {
     const { outerX, outerY } = computeOuterFootprint(bin.gridX, bin.gridY);
+    const fitsNormal = outerX <= maxW + 1e-6 && outerY <= maxD + 1e-6;
+    const fitsRotated = outerY <= maxW + 1e-6 && outerX <= maxD + 1e-6;
+    const binLabel = bin.labelText.trim() ? `${bin.labelText.trim()} (${bin.name})` : bin.name;
+    if (!fitsNormal && !fitsRotated) {
+      oversized.push({ kind: 'bin', label: binLabel, width: outerX, depth: outerY });
+      continue;
+    }
     const qty = Math.max(1, Math.round(bin.quantity));
     for (let q = 0; q < qty; q++) {
       enqueue(
         {
           kind: 'bin',
           id: `${bin.id}-q${q}`,
-          label: bin.labelText.trim() ? `${bin.labelText.trim()} (${bin.name})` : bin.name,
+          label: binLabel,
           color: bin.color,
           instanceIndex: q,
           bin,

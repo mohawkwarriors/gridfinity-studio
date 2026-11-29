@@ -34,7 +34,11 @@ export function canBinSupportUpperLayer(bin: BinConfig, heightSystem: HeightSyst
   if (heightSystem === 'trycer') {
     return bin.heightPreset === 'half';
   }
-  const units = bin.useCustomU ? bin.customU : bin.heightPreset === 'full' ? GF.STANDARD_FULL_U : GF.STANDARD_HALF_U;
+  const units = bin.useCustomU
+    ? Math.max(2, Math.min(12, Math.round(bin.customU)))
+    : bin.heightPreset === 'full'
+      ? GF.STANDARD_FULL_U
+      : GF.STANDARD_HALF_U;
   return units <= 10;
 }
 
@@ -235,7 +239,7 @@ export function computeBinDrawerZ(
       : GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP;
 
   const baseStackZ = Number.isFinite(maxZ) ? maxZ : fallbackStackZ;
-  const uneven = Number.isFinite(minZ) && Number.isFinite(maxZ) && Math.abs(maxZ - minZ) > 0.05;
+  const uneven = allSupported && Number.isFinite(minZ) && Number.isFinite(maxZ) && Math.abs(maxZ - minZ) > 0.05;
 
   return {
     z: Math.round((baseplateFloorZ + baseStackZ + explodeOffset) * 100) / 100,
@@ -257,6 +261,10 @@ export function computeStackValidationIssues(
 ): StackValidationIssue[] {
   const issues: StackValidationIssue[] = [];
   const supportMap = getCellSupportMap(bins, cols, rows, heightSystem);
+  const supportHint =
+    heightSystem === 'trycer'
+      ? 'stackable half-height trays underneath'
+      : 'stackable bottom-layer trays (<=10U) underneath';
 
   for (const bin of bins) {
     if (!isBinInsideDrawer(bin, cols, rows)) continue;
@@ -271,7 +279,7 @@ export function computeStackValidationIssues(
           kind: seated.uneven ? 'uneven' : 'unsupported',
           message: seated.uneven
             ? `${bin.name} spans uneven bottom-layer heights.`
-            : `${bin.name} needs stackable half-height trays underneath.`,
+            : `${bin.name} needs ${supportHint}.`,
         });
       }
       if (drawerHeightMm !== null && seated.z + totalHeight > drawerHeightMm + 0.05) {

@@ -13,6 +13,8 @@ export interface SceneMeshItem {
   shadowCells?: Array<[number, number]>;
   /** Pulls flush coplanar multi-color inlays cleanly in front of the underlying deck without z-fighting */
   flushOverlay?: boolean;
+  /** True for 3D label lettering meshes so baseAo/cavity shadows and selection tinting never darken text */
+  isLabel?: boolean;
 }
 
 export interface FloorGridConfig {
@@ -80,7 +82,7 @@ const SHADOW_FRAG_SRC = `
   uniform float uBlur;
   void main() {
     // Rounded-rectangle SDF soft contact shadow on the studio floor
-    float r = 4.2;
+    float r = min(4.2, min(uHalfSize.x, uHalfSize.y) * 0.95);
     vec2 q = abs(vLocal) - (uHalfSize - vec2(r));
     float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
     float tight = 1.0 - smoothstep(-2.0, 4.5, dist);
@@ -93,14 +95,17 @@ const SHADOW_FRAG_SRC = `
 const VERT_SRC = `
   attribute vec3 aPos;
   attribute vec3 aNorm;
+  attribute float aCavity;
   uniform mat4 uMvp;
   uniform mat4 uModel;
   varying vec3 vNorm;
   varying vec3 vWorldPos;
+  varying float vCavity;
   void main() {
     vec4 wp = uModel * vec4(aPos, 1.0);
     vWorldPos = wp.xyz;
     vNorm = aNorm;
+    vCavity = aCavity;
     gl_Position = uMvp * vec4(aPos, 1.0);
   }
 `;
@@ -109,10 +114,12 @@ const FRAG_SRC = `
   precision mediump float;
   varying vec3 vNorm;
   varying vec3 vWorldPos;
+  varying float vCavity;
   uniform vec3 uColor;
   uniform float uAlpha;
   uniform vec3 uCamPos;
   uniform float uSelected;
+  uniform float uIsLabel;
   uniform vec3 uBoxCenter;
   uniform vec3 uBoxHalf;
   void main() {
@@ -130,42 +137,38 @@ const FRAG_SRC = `
     float rim  = max(dot(n, rimDir), 0.0);
     float hemi = 0.5 + 0.5 * n.z;
 
-    // Smooth continuous interior cavity shading (wall -> circular fillet -> floor)
-    // using object-local Z so Layer 2 bins shade properly and thin baseplates (<14 mm) stay bright.
-    vec2 rel = vWorldPos.xy - uBoxCenter.xy;
+    // Smooth continuous interior cavity shading (wall -> circular fillet -> floor -> dividers)
+    // driven by exact footprint-tested vCavity so concave exterior crooks stay clean and bright.
     float localZ = vWorldPos.z - (uBoxCenter.z - uBoxHalf.z);
     float binH = uBoxHalf.z * 2.0;
-    float isTallBin = step(14.0, binH);
+    float isTallBin = step(14.0, binH) * (1.0 - uIsLabel);
     float depthRatio = 1.0 - clamp((localZ - 6.0) / max(18.0, binH - 6.0), 0.0, 1.0);
     float belowRim = 1.0 - smoothstep(binH - 6.0, binH - 1.2, localZ);
     float aboveBottom = smoothstep(-0.35, 0.05, n.z);
-    float horizLen = length(n.xy);
-    float inwardDir = dot(normalize(rel + vec2(1e-4)), n.xy / max(horizLen, 1e-4));
-    float facingIn = mix(1.0, smoothstep(0.15, -0.45, inwardDir), smoothstep(0.12, 0.45, horizLen));
-    float interiorMask = facingIn * belowRim * aboveBottom * isTallBin;
+    float interiorMask = clamp(vCavity, 0.0, 1.0) * belowRim * aboveBottom * isTallBin;
     float cavityShadow = mix(1.0, 0.56, interiorMask * (0.30 + 0.52 * depthRatio));
 
     // Gentle matte-clay satin sheen along top bevels, corners & curved interior fillets
     vec3 halfVec = normalize(keyDir + viewDir);
-    float spec = pow(max(dot(n, halfVec), 0.0), 22.0) * 0.09;
+    float spec = pow(max(dot(n, halfVec), 0.0), 22.0) * (uIsLabel > 0.5 ? 0.04 : 0.09);
     float filletAngle = smoothstep(0.12, 0.55, n.z) * (1.0 - smoothstep(0.75, 0.98, n.z));
     vec3 sheenDir = normalize(vec3(0.15, 0.45, 0.88));
     spec += pow(max(dot(n, sheenDir), 0.0), 8.0) * filletAngle * interiorMask * 0.14;
 
-    // Subtle ground contact ambient occlusion near local z=0
-    float baseAo = mix(0.88, 1.0, clamp(localZ / 18.0, 0.0, 1.0));
+    // Ground contact ambient occlusion applies ONLY to tall bin bodies (never labels or thin plates)
+    float baseAo = mix(1.0, mix(0.88, 1.0, clamp(localZ / 18.0, 0.0, 1.0)), isTallBin);
 
     vec3 base = uColor;
-    if (uSelected > 0.5) {
+    if (uSelected > 0.5 && uIsLabel < 0.5) {
       base = mix(base, vec3(1.0, 0.97, 0.94), 0.09);
     }
 
-    vec3 warmTint = vec3(1.03, 1.00, 0.97);
+    vec3 warmTint = uIsLabel > 0.5 ? vec3(1.0, 1.0, 1.0) : vec3(1.03, 1.00, 0.97);
     float lightSum = 0.44 + 0.18 * hemi + 0.36 * key + 0.18 * fill + 0.08 * rim;
     vec3 lit = base * warmTint * lightSum * baseAo * cavityShadow + vec3(spec) * vec3(1.0, 0.96, 0.92);
 
     // Subtle warm bounce light from studio floor on lower exterior walls
-    float bounce = (1.0 - clamp(vWorldPos.z / 30.0, 0.0, 1.0)) * (1.0 - interiorMask) * 0.05;
+    float bounce = (1.0 - clamp(vWorldPos.z / 30.0, 0.0, 1.0)) * (1.0 - interiorMask) * (1.0 - uIsLabel) * 0.05;
     lit += vec3(0.98, 0.94, 0.88) * bounce;
 
     gl_FragColor = vec4(clamp(lit, 0.0, 1.0), uAlpha);
@@ -202,8 +205,10 @@ interface UploadedItem {
   id: string;
   binId: string;
   mesh: TriangleMesh;
+  shadowSig: string;
   posBuf: WebGLBuffer;
   normBuf: WebGLBuffer;
+  cavityBuf: WebGLBuffer;
   edgeBuf: WebGLBuffer;
   wireBuf: WebGLBuffer | null;
   shadowPosBuf: WebGLBuffer;
@@ -221,6 +226,7 @@ interface UploadedItem {
   castShadow: boolean;
   pickable: boolean;
   flushOverlay: boolean;
+  isLabel: boolean;
 }
 
 interface BgLocs {
@@ -242,10 +248,12 @@ interface MeshLocs {
   uAlpha: WebGLUniformLocation | null;
   uCamPos: WebGLUniformLocation | null;
   uSelected: WebGLUniformLocation | null;
+  uIsLabel: WebGLUniformLocation | null;
   uBoxCenter: WebGLUniformLocation | null;
   uBoxHalf: WebGLUniformLocation | null;
   aPos: number;
   aNorm: number;
+  aCavity: number;
 }
 
 interface LineLocs {
@@ -295,9 +303,14 @@ function buildWireEdges(mesh: TriangleMesh): Float32Array {
   return out;
 }
 
-function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
+function buildFlatAndEdgeBuffers(
+  mesh: TriangleMesh,
+  shadowCells?: Array<[number, number]>,
+  isLabel = false,
+): {
   positions: Float32Array;
   normals: Float32Array;
+  cavities: Float32Array;
   featureEdges: Float32Array;
   bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
 } {
@@ -305,6 +318,7 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
   const triCount = Math.floor(indices.length / 3);
   const flatPos = new Float32Array(triCount * 9);
   const flatNorm = new Float32Array(triCount * 9);
+  const flatCavity = new Float32Array(triCount * 3);
 
   let minX = Infinity;
   let maxX = -Infinity;
@@ -338,12 +352,27 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
   }
 
   const faceNormals = new Float32Array(triCount * 3);
+  const faceCavities = new Float32Array(triCount);
   const vertTris: number[][] = Array.from({ length: nextId }, () => []);
 
   const edgeNormals = new Map<
     string,
     { nx: number; ny: number; nz: number; ax: number; ay: number; az: number; bx: number; by: number; bz: number; sharp: boolean }
   >();
+
+  const hasCustomCells = Boolean(shadowCells && shadowCells.length > 0);
+  const isInsideFootprint = (px: number, py: number): boolean => {
+    if (hasCustomCells) {
+      for (let i = 0; i < shadowCells!.length; i++) {
+        const [scx, scy] = shadowCells![i];
+        if (Math.abs(px - scx) <= 20.4 && Math.abs(py - scy) <= 20.4) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return px >= minX + 0.8 && px <= maxX - 0.8 && py >= minY + 0.8 && py <= maxY - 0.8;
+  };
 
   for (let t = 0; t < triCount; t++) {
     const i0 = indices[t * 3];
@@ -378,6 +407,22 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
     faceNormals[t * 3] = nx;
     faceNormals[t * 3 + 1] = ny;
     faceNormals[t * 3 + 2] = nz;
+
+    if (!isLabel) {
+      const mx = (ax + bx + cx) / 3;
+      const my = (ay + by + cy) / 3;
+      const mz = (az + bz + cz) / 3;
+      if (nz >= 0.82) {
+        faceCavities[t] = mz < maxZ - 5.0 ? 1.0 : 0.0;
+      } else if (nz <= -0.5) {
+        faceCavities[t] = 0.0;
+      } else {
+        const horizLen = Math.hypot(nx, ny);
+        const probeDist = horizLen > 1e-4 ? 2.4 / horizLen : 0;
+        faceCavities[t] =
+          horizLen > 1e-4 && isInsideFootprint(mx + nx * probeDist, my + ny * probeDist) ? 1.0 : 0.0;
+      }
+    }
 
     const c0 = canonical[i0];
     const c1 = canonical[i1];
@@ -417,7 +462,7 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
     }
   }
 
-  // Creased smooth vertex normals: average incident face normals within ~32° (dot >= 0.85)
+  // Creased smooth vertex normals & cavity weights: average incident faces within ~32° (dot >= 0.85)
   // so organic curves (scoops, bullnose label shelves, corners, notches) shade seamlessly
   // while flat walls and stacking-lip creases remain razor crisp.
   const CREASE_DOT = 0.85;
@@ -425,7 +470,9 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
     const fnx = faceNormals[t * 3];
     const fny = faceNormals[t * 3 + 1];
     const fnz = faceNormals[t * 3 + 2];
+    const fc = faceCavities[t];
     const base = t * 9;
+    const cBase = t * 3;
 
     for (let k = 0; k < 3; k++) {
       const cid = canonical[indices[t * 3 + k]];
@@ -433,6 +480,8 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
       let sx = fnx;
       let sy = fny;
       let sz = fnz;
+      let sc = fc;
+      let count = 1;
       for (let a = 0; a < adj.length; a++) {
         const ot = adj[a];
         if (ot === t) continue;
@@ -443,12 +492,15 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
           sx += onx;
           sy += ony;
           sz += onz;
+          sc += faceCavities[ot];
+          count++;
         }
       }
       const sLen = Math.hypot(sx, sy, sz) || 1;
       flatNorm[base + k * 3] = sx / sLen;
       flatNorm[base + k * 3 + 1] = sy / sLen;
       flatNorm[base + k * 3 + 2] = sz / sLen;
+      flatCavity[cBase + k] = sc / count;
     }
   }
 
@@ -462,6 +514,7 @@ function buildFlatAndEdgeBuffers(mesh: TriangleMesh): {
   return {
     positions: flatPos,
     normals: flatNorm,
+    cavities: flatCavity,
     featureEdges: new Float32Array(featureList),
     bounds: { minX, maxX, minY, maxY, minZ, maxZ },
   };
@@ -552,6 +605,7 @@ export class Viewport3D {
 
   private uploaded: UploadedItem[] = [];
   private rawItems: SceneMeshItem[] = [];
+  private lastFloor: FloorGridConfig | null = null;
   private gridBuf: WebGLBuffer | null = null;
   private gridVertCount = 0;
   private borderBuf: WebGLBuffer | null = null;
@@ -564,6 +618,7 @@ export class Viewport3D {
   private yaw = -0.72;
   private pitch = 0.56;
   private distance = 220;
+  private maxDistance = 2400;
   private target: [number, number, number] = [0, 0, 24];
   private wireframe = false;
 
@@ -573,11 +628,13 @@ export class Viewport3D {
   private lastY = 0;
   private downButton = -1;
   private dragDistance = 0;
+  private activePointers = new Set<number>();
   private pinchStartDist = 0;
   private pinchStartCamDist = 220;
   private onSelectBinCb: ((binId: string) => void) | null = null;
 
   private rafPending = false;
+  private rafId: number | null = null;
   private resizeObserver: ResizeObserver;
   private eventAbort = new AbortController();
 
@@ -624,10 +681,12 @@ export class Viewport3D {
           uAlpha: gl.getUniformLocation(this.meshProg, 'uAlpha'),
           uCamPos: gl.getUniformLocation(this.meshProg, 'uCamPos'),
           uSelected: gl.getUniformLocation(this.meshProg, 'uSelected'),
+          uIsLabel: gl.getUniformLocation(this.meshProg, 'uIsLabel'),
           uBoxCenter: gl.getUniformLocation(this.meshProg, 'uBoxCenter'),
           uBoxHalf: gl.getUniformLocation(this.meshProg, 'uBoxHalf'),
           aPos: gl.getAttribLocation(this.meshProg, 'aPos'),
           aNorm: gl.getAttribLocation(this.meshProg, 'aNorm'),
+          aCavity: gl.getAttribLocation(this.meshProg, 'aCavity'),
         };
       }
       if (this.lineProg) {
@@ -691,11 +750,40 @@ export class Viewport3D {
     const { signal } = this.eventAbort;
 
     c.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
-    c.addEventListener('webglcontextlost', (e) => e.preventDefault(), { signal });
+    c.addEventListener(
+      'webglcontextlost',
+      (e) => {
+        e.preventDefault();
+        this.uploaded = [];
+        this.bgQuadBuf = null;
+        this.gridBuf = null;
+        this.borderBuf = null;
+        this.marginBuf = null;
+      },
+      { signal },
+    );
+    c.addEventListener(
+      'webglcontextrestored',
+      () => {
+        this.initContext();
+        if (this.lastFloor) {
+          this.setScene(this.rawItems, this.lastFloor, false);
+        } else {
+          this.requestRender();
+        }
+      },
+      { signal },
+    );
 
     c.addEventListener(
       'pointerdown',
       (e) => {
+        this.activePointers.add(e.pointerId);
+        if (this.activePointers.size >= 2) {
+          // Pause single-pointer orbit while multi-touch pinch is active
+          this.isDragging = false;
+          return;
+        }
         try {
           c.setPointerCapture(e.pointerId);
         } catch {
@@ -714,7 +802,7 @@ export class Viewport3D {
     c.addEventListener(
       'pointermove',
       (e) => {
-        if (!this.isDragging) return;
+        if (!this.isDragging || this.activePointers.size >= 2) return;
         const dx = e.clientX - this.lastX;
         const dy = e.clientY - this.lastY;
         this.dragDistance += Math.hypot(dx, dy);
@@ -741,7 +829,13 @@ export class Viewport3D {
     );
 
     const endDrag = (e: PointerEvent) => {
-      const wasClick = this.isDragging && this.downButton === 0 && !this.isPanning && this.dragDistance < 5;
+      this.activePointers.delete(e.pointerId);
+      const wasClick =
+        this.isDragging &&
+        this.activePointers.size === 0 &&
+        this.downButton === 0 &&
+        !this.isPanning &&
+        this.dragDistance < 5;
       this.isDragging = false;
       this.isPanning = false;
       this.downButton = -1;
@@ -760,7 +854,7 @@ export class Viewport3D {
       (e) => {
         e.preventDefault();
         const factor = Math.exp(e.deltaY * 0.0012);
-        this.distance = Math.max(55, Math.min(2000, this.distance * factor));
+        this.distance = Math.max(55, Math.min(this.maxDistance, this.distance * factor));
         this.requestRender();
       },
       { passive: false, signal },
@@ -788,7 +882,10 @@ export class Viewport3D {
             e.touches[0].clientX - e.touches[1].clientX,
             e.touches[0].clientY - e.touches[1].clientY,
           );
-          this.distance = Math.max(55, Math.min(2000, this.pinchStartCamDist * (this.pinchStartDist / Math.max(10, d))));
+          this.distance = Math.max(
+            55,
+            Math.min(this.maxDistance, this.pinchStartCamDist * (this.pinchStartDist / Math.max(10, d))),
+          );
           this.requestRender();
         }
       },
@@ -823,17 +920,21 @@ export class Viewport3D {
     this.requestRender();
   }
 
+  private isLabelMeshItem(item: Pick<SceneMeshItem, 'id' | 'isLabel' | 'flushOverlay'>): boolean {
+    return Boolean(item.isLabel || item.flushOverlay || item.id.endsWith(':label'));
+  }
+
   setSelectedBinId(binId: string): void {
     let changed = false;
     for (const item of this.rawItems) {
-      const nextSel = !item.ghost && (item.binId ?? item.id) === binId;
+      const nextSel = !item.ghost && !this.isLabelMeshItem(item) && (item.binId ?? item.id) === binId;
       if (Boolean(item.selected) !== nextSel) {
         item.selected = nextSel;
         changed = true;
       }
     }
     for (const u of this.uploaded) {
-      const nextSel = !u.ghost && u.binId === binId;
+      const nextSel = !u.ghost && !u.isLabel && u.binId === binId;
       if (u.selected !== nextSel) {
         u.selected = nextSel;
         changed = true;
@@ -893,25 +994,62 @@ export class Viewport3D {
     const dLen = Math.hypot(dx, dy, dz) || 1;
     dx /= dLen; dy /= dLen; dz /= dLen;
 
+    const candidates: Array<{
+      binId: string;
+      mesh: TriangleMesh;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      minZ: number;
+      maxZ: number;
+    }> = [];
+
+    if (this.uploaded.length > 0) {
+      for (const u of this.uploaded) {
+        if (u.ghost || !u.pickable) continue;
+        candidates.push({
+          binId: u.binId,
+          mesh: u.mesh,
+          minX: u.boxCenter[0] - u.boxHalf[0],
+          maxX: u.boxCenter[0] + u.boxHalf[0],
+          minY: u.boxCenter[1] - u.boxHalf[1],
+          maxY: u.boxCenter[1] + u.boxHalf[1],
+          minZ: u.boxCenter[2] - u.boxHalf[2],
+          maxZ: u.boxCenter[2] + u.boxHalf[2],
+        });
+      }
+    } else {
+      // Canvas2D fallback picking directly against rawItems
+      for (const item of this.rawItems) {
+        if (item.ghost || item.pickable === false) continue;
+        const pos = item.mesh.positions;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (let i = 0; i < pos.length; i += 3) {
+          if (pos[i] < minX) minX = pos[i];
+          if (pos[i] > maxX) maxX = pos[i];
+          if (pos[i + 1] < minY) minY = pos[i + 1];
+          if (pos[i + 1] > maxY) maxY = pos[i + 1];
+          if (pos[i + 2] < minZ) minZ = pos[i + 2];
+          if (pos[i + 2] > maxZ) maxZ = pos[i + 2];
+        }
+        if (Number.isFinite(minX)) {
+          candidates.push({ binId: item.binId ?? item.id, mesh: item.mesh, minX, maxX, minY, maxY, minZ, maxZ });
+        }
+      }
+    }
+
     let bestT = Infinity;
     let bestBinId: string | null = null;
 
-    for (const u of this.uploaded) {
-      if (u.ghost || !u.pickable) continue;
+    for (const u of candidates) {
       // Fast AABB slab reject
-      const minX = u.boxCenter[0] - u.boxHalf[0];
-      const maxX = u.boxCenter[0] + u.boxHalf[0];
-      const minY = u.boxCenter[1] - u.boxHalf[1];
-      const maxY = u.boxCenter[1] + u.boxHalf[1];
-      const minZ = u.boxCenter[2] - u.boxHalf[2];
-      const maxZ = u.boxCenter[2] + u.boxHalf[2];
-
       let tMin = 0;
       let tMax = bestT;
       const slabs: Array<[number, number, number, number]> = [
-        [eye[0], dx, minX, maxX],
-        [eye[1], dy, minY, maxY],
-        [eye[2], dz, minZ, maxZ],
+        [eye[0], dx, u.minX, u.maxX],
+        [eye[1], dy, u.minY, u.maxY],
+        [eye[2], dz, u.minZ, u.maxZ],
       ];
       let hitBox = true;
       for (const [o, d, lo, hi] of slabs) {
@@ -972,7 +1110,7 @@ export class Viewport3D {
     return bestBinId;
   }
 
-  setCameraPreset(preset: 'iso' | 'top' | 'front' | 'side'): void {
+  setCameraPreset(preset: 'iso' | 'top' | 'front' | 'side', refit = false): void {
     if (preset === 'iso') {
       this.yaw = -0.72;
       this.pitch = 0.56;
@@ -986,32 +1124,66 @@ export class Viewport3D {
       this.yaw = Math.PI / 2;
       this.pitch = 0.16;
     }
+    if (refit && this.lastFloor) {
+      this.fitCameraToBounds(this.rawItems, this.lastFloor);
+    }
     this.requestRender();
+  }
+
+  private deleteUploadedItem(gl: WebGLRenderingContext, u: UploadedItem): void {
+    gl.deleteBuffer(u.posBuf);
+    gl.deleteBuffer(u.normBuf);
+    gl.deleteBuffer(u.cavityBuf);
+    gl.deleteBuffer(u.edgeBuf);
+    if (u.wireBuf) gl.deleteBuffer(u.wireBuf);
+    gl.deleteBuffer(u.shadowPosBuf);
+    gl.deleteBuffer(u.shadowLocalBuf);
   }
 
   private clearUploadedBuffers(): void {
     const gl = this.gl;
     if (!gl) return;
     for (const u of this.uploaded) {
-      gl.deleteBuffer(u.posBuf);
-      gl.deleteBuffer(u.normBuf);
-      gl.deleteBuffer(u.edgeBuf);
-      if (u.wireBuf) gl.deleteBuffer(u.wireBuf);
-      gl.deleteBuffer(u.shadowPosBuf);
-      gl.deleteBuffer(u.shadowLocalBuf);
+      this.deleteUploadedItem(gl, u);
     }
     this.uploaded = [];
   }
 
   setScene(items: SceneMeshItem[], floor: FloorGridConfig, refitCamera = false): void {
     this.rawItems = items;
+    this.lastFloor = floor;
 
     if (this.gl) {
       const gl = this.gl;
-      this.clearUploadedBuffers();
+      // Incremental GPU buffer reuse: keep unchanged meshes on GPU without re-running buildFlatAndEdgeBuffers
+      const prevById = new Map<string, UploadedItem>();
+      for (const u of this.uploaded) {
+        prevById.set(u.id, u);
+      }
+
+      const nextUploaded: UploadedItem[] = [];
+      const reusedIds = new Set<string>();
 
       for (const item of items) {
-        const built = buildFlatAndEdgeBuffers(item.mesh);
+        const isLabel = this.isLabelMeshItem(item);
+        const shadowSig = item.shadowCells
+          ? item.shadowCells.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(';')
+          : '';
+        const prev = prevById.get(item.id);
+        if (prev && prev.mesh === item.mesh && prev.shadowSig === shadowSig && prev.isLabel === isLabel) {
+          prev.binId = item.binId ?? item.id;
+          prev.color = hexToRgb(item.color);
+          prev.selected = Boolean(item.selected) && !isLabel;
+          prev.ghost = Boolean(item.ghost);
+          prev.castShadow = item.castShadow !== false;
+          prev.pickable = item.pickable !== false;
+          prev.flushOverlay = Boolean(item.flushOverlay);
+          nextUploaded.push(prev);
+          reusedIds.add(item.id);
+          continue;
+        }
+
+        const built = buildFlatAndEdgeBuffers(item.mesh, item.shadowCells, isLabel);
         const posBuf = gl.createBuffer()!;
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
         gl.bufferData(gl.ARRAY_BUFFER, built.positions, gl.STATIC_DRAW);
@@ -1019,6 +1191,10 @@ export class Viewport3D {
         const normBuf = gl.createBuffer()!;
         gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
         gl.bufferData(gl.ARRAY_BUFFER, built.normals, gl.STATIC_DRAW);
+
+        const cavityBuf = gl.createBuffer()!;
+        gl.bindBuffer(gl.ARRAY_BUFFER, cavityBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, built.cavities, gl.STATIC_DRAW);
 
         const edgeBuf = gl.createBuffer()!;
         gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuf);
@@ -1032,19 +1208,22 @@ export class Viewport3D {
         const hy = Math.max(1, (maxY - minY) / 2);
         const hz = Math.max(1, (maxZ - minZ) / 2);
 
-        // Soft studio contact shadow quad(s) on floor z = 0.02 (per-cell for custom polyominoes)
+        // Soft studio contact shadow quad(s) on floor z = -0.01 (non-overlapping cells for custom polyominoes)
         const sxOff = -2.2;
         const syOff = 2.8;
+        const shadowZ = -0.01;
         let shadowPos: Float32Array;
         let shadowLocal: Float32Array;
         let shadowHalf: [number, number];
         let shadowVertCount: number;
 
         if (item.shadowCells && item.shadowCells.length > 0) {
-          const cellHalf = 19.6;
-          const pad = 12;
-          const lx = cellHalf + pad;
-          const ly = cellHalf + pad;
+          const cellHalf = 21.0;
+          const pad = 12.0;
+          const cellKeySet = new Set(item.shadowCells.map(([x, y]) => `${Math.round(x / 42)},${Math.round(y / 42)}`));
+          const hasNeighbor = (x: number, y: number, dx: number, dy: number) =>
+            cellKeySet.has(`${Math.round(x / 42) + dx},${Math.round(y / 42) + dy}`);
+
           const nCells = item.shadowCells.length;
           shadowPos = new Float32Array(nCells * 18);
           shadowLocal = new Float32Array(nCells * 12);
@@ -1053,33 +1232,50 @@ export class Viewport3D {
           for (const [scx, scy] of item.shadowCells) {
             const bx = scx + sxOff;
             const by = scy + syOff;
-            shadowPos[pPtr++] = bx - lx; shadowPos[pPtr++] = by - ly; shadowPos[pPtr++] = 0.02;
-            shadowPos[pPtr++] = bx + lx; shadowPos[pPtr++] = by - ly; shadowPos[pPtr++] = 0.02;
-            shadowPos[pPtr++] = bx + lx; shadowPos[pPtr++] = by + ly; shadowPos[pPtr++] = 0.02;
-            shadowPos[pPtr++] = bx - lx; shadowPos[pPtr++] = by - ly; shadowPos[pPtr++] = 0.02;
-            shadowPos[pPtr++] = bx + lx; shadowPos[pPtr++] = by + ly; shadowPos[pPtr++] = 0.02;
-            shadowPos[pPtr++] = bx - lx; shadowPos[pPtr++] = by + ly; shadowPos[pPtr++] = 0.02;
+            const nL = hasNeighbor(scx, scy, -1, 0);
+            const nR = hasNeighbor(scx, scy, 1, 0);
+            const nB = hasNeighbor(scx, scy, 0, -1);
+            const nT = hasNeighbor(scx, scy, 0, 1);
 
-            shadowLocal[lPtr++] = -lx; shadowLocal[lPtr++] = -ly;
-            shadowLocal[lPtr++] =  lx; shadowLocal[lPtr++] = -ly;
-            shadowLocal[lPtr++] =  lx; shadowLocal[lPtr++] =  ly;
-            shadowLocal[lPtr++] = -lx; shadowLocal[lPtr++] = -ly;
-            shadowLocal[lPtr++] =  lx; shadowLocal[lPtr++] =  ly;
-            shadowLocal[lPtr++] = -lx; shadowLocal[lPtr++] =  ly;
+            // Stop exactly at ±21 mm along shared interior edges so adjacent quads NEVER overlap/double-blend
+            const wx0 = bx - (nL ? cellHalf : cellHalf + pad);
+            const wx1 = bx + (nR ? cellHalf : cellHalf + pad);
+            const wy0 = by - (nB ? cellHalf : cellHalf + pad);
+            const wy1 = by + (nT ? cellHalf : cellHalf + pad);
+
+            // Clamp interior local coords to 0 so SDF evaluates distance solely to exposed exterior edges
+            const lx0 = nL ? 0 : -(cellHalf + pad);
+            const lx1 = nR ? 0 : cellHalf + pad;
+            const ly0 = nB ? 0 : -(cellHalf + pad);
+            const ly1 = nT ? 0 : cellHalf + pad;
+
+            shadowPos[pPtr++] = wx0; shadowPos[pPtr++] = wy0; shadowPos[pPtr++] = shadowZ;
+            shadowPos[pPtr++] = wx1; shadowPos[pPtr++] = wy0; shadowPos[pPtr++] = shadowZ;
+            shadowPos[pPtr++] = wx1; shadowPos[pPtr++] = wy1; shadowPos[pPtr++] = shadowZ;
+            shadowPos[pPtr++] = wx0; shadowPos[pPtr++] = wy0; shadowPos[pPtr++] = shadowZ;
+            shadowPos[pPtr++] = wx1; shadowPos[pPtr++] = wy1; shadowPos[pPtr++] = shadowZ;
+            shadowPos[pPtr++] = wx0; shadowPos[pPtr++] = wy1; shadowPos[pPtr++] = shadowZ;
+
+            shadowLocal[lPtr++] = lx0; shadowLocal[lPtr++] = ly0;
+            shadowLocal[lPtr++] = lx1; shadowLocal[lPtr++] = ly0;
+            shadowLocal[lPtr++] = lx1; shadowLocal[lPtr++] = ly1;
+            shadowLocal[lPtr++] = lx0; shadowLocal[lPtr++] = ly0;
+            shadowLocal[lPtr++] = lx1; shadowLocal[lPtr++] = ly1;
+            shadowLocal[lPtr++] = lx0; shadowLocal[lPtr++] = ly1;
           }
-          shadowHalf = [cellHalf, cellHalf];
+          shadowHalf = [19.6, 19.6];
           shadowVertCount = nCells * 6;
         } else {
           const pad = 18;
           const lx = hx + pad;
           const ly = hy + pad;
           shadowPos = new Float32Array([
-            cx + sxOff - lx, cy + syOff - ly, 0.02,
-            cx + sxOff + lx, cy + syOff - ly, 0.02,
-            cx + sxOff + lx, cy + syOff + ly, 0.02,
-            cx + sxOff - lx, cy + syOff - ly, 0.02,
-            cx + sxOff + lx, cy + syOff + ly, 0.02,
-            cx + sxOff - lx, cy + syOff + ly, 0.02,
+            cx + sxOff - lx, cy + syOff - ly, shadowZ,
+            cx + sxOff + lx, cy + syOff - ly, shadowZ,
+            cx + sxOff + lx, cy + syOff + ly, shadowZ,
+            cx + sxOff - lx, cy + syOff - ly, shadowZ,
+            cx + sxOff + lx, cy + syOff + ly, shadowZ,
+            cx + sxOff - lx, cy + syOff + ly, shadowZ,
           ]);
           shadowLocal = new Float32Array([
             -lx, -ly,
@@ -1089,7 +1285,7 @@ export class Viewport3D {
              lx,  ly,
             -lx,  ly,
           ]);
-          shadowHalf = [hx - 1.2, hy - 1.2];
+          shadowHalf = [Math.max(4.5, hx - 1.2), Math.max(4.5, hy - 1.2)];
           shadowVertCount = 6;
         }
 
@@ -1101,12 +1297,14 @@ export class Viewport3D {
         gl.bindBuffer(gl.ARRAY_BUFFER, shadowLocalBuf);
         gl.bufferData(gl.ARRAY_BUFFER, shadowLocal, gl.STATIC_DRAW);
 
-        this.uploaded.push({
+        nextUploaded.push({
           id: item.id,
           binId: item.binId ?? item.id,
           mesh: item.mesh,
+          shadowSig,
           posBuf,
           normBuf,
+          cavityBuf,
           edgeBuf,
           wireBuf: null,
           shadowPosBuf,
@@ -1119,16 +1317,24 @@ export class Viewport3D {
           edgeVertCount: built.featureEdges.length / 3,
           wireVertCount: 0,
           color: hexToRgb(item.color),
-          selected: Boolean(item.selected),
+          selected: Boolean(item.selected) && !isLabel,
           ghost: Boolean(item.ghost),
           castShadow: item.castShadow !== false,
           pickable: item.pickable !== false,
           flushOverlay: Boolean(item.flushOverlay),
+          isLabel,
         });
       }
 
+      for (const [id, oldU] of prevById) {
+        if (!reusedIds.has(id)) {
+          this.deleteUploadedItem(gl, oldU);
+        }
+      }
+
       // Keep opaque meshes first and transparent ghost overlays last so renderWebGL never sorts per frame
-      this.uploaded.sort((a, b) => Number(a.ghost) - Number(b.ghost));
+      nextUploaded.sort((a, b) => Number(a.ghost) - Number(b.ghost));
+      this.uploaded = nextUploaded;
       this.uploadFloorGrid(floor);
     }
 
@@ -1203,8 +1409,18 @@ export class Viewport3D {
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
     const span = Math.max(diag, 92);
 
+    // Account for canvas aspect ratio and desktop floating side-card lane so models stay framed cleanly
+    const rect = this.canvas.getBoundingClientRect();
+    const cssW = Math.max(300, rect.width || this.canvas.width || 1200);
+    const cssH = Math.max(240, rect.height || this.canvas.height || 800);
+    const aspect = cssW / cssH;
+    const clearLaneRatio = cssW >= 960 ? Math.max(0.45, (cssW - 588) / cssW) : 0.9;
+    const effAspect = Math.max(0.55, aspect * clearLaneRatio);
+    const aspectBoost = effAspect < 1.15 ? 1.15 / effAspect : 1.0;
+
     this.target = [cx, cy, cz];
-    this.distance = Math.min(1600, Math.max(165, span * 1.78));
+    this.maxDistance = Math.max(2400, span * 3.5);
+    this.distance = Math.min(this.maxDistance, Math.max(165, span * 1.72 * Math.min(1.55, aspectBoost)));
   }
 
   private uploadFloorGrid(floor: FloorGridConfig): void {
@@ -1244,10 +1460,10 @@ export class Viewport3D {
     // Show crisp perimeter border only on Drawer and Print Bed modes (no box frame in Single Bin studio!)
     if (!isStudioSweep) {
       const border = new Float32Array([
-        x0, y0, 0, x1, y0, 0,
-        x1, y0, 0, x1, y1, 0,
-        x1, y1, 0, x0, y1, 0,
-        x0, y1, 0, x0, y0, 0,
+        x0, y0, -0.02, x1, y0, -0.02,
+        x1, y0, -0.02, x1, y1, -0.02,
+        x1, y1, -0.02, x0, y1, -0.02,
+        x0, y1, -0.02, x0, y0, -0.02,
       ]);
       this.borderBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.borderBuf);
@@ -1261,10 +1477,10 @@ export class Viewport3D {
     if (floor.marginMm && floor.marginMm > 0) {
       const m = floor.marginMm;
       const margin = new Float32Array([
-        x0 + m, y0 + m, 0.04, x1 - m, y0 + m, 0.04,
-        x1 - m, y0 + m, 0.04, x1 - m, y1 - m, 0.04,
-        x1 - m, y1 - m, 0.04, x0 + m, y1 - m, 0.04,
-        x0 + m, y1 - m, 0.04, x0 + m, y0 + m, 0.04,
+        x0 + m, y0 + m, -0.02, x1 - m, y0 + m, -0.02,
+        x1 - m, y0 + m, -0.02, x1 - m, y1 - m, -0.02,
+        x1 - m, y1 - m, -0.02, x0 + m, y1 - m, -0.02,
+        x0 + m, y1 - m, -0.02, x0 + m, y0 + m, -0.02,
       ]);
       this.marginBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.marginBuf);
@@ -1283,10 +1499,10 @@ export class Viewport3D {
       const oy0 = isCorner ? y0 : y0 - padY;
       const oy1 = isCorner ? y0 + floor.outerFrame.depthMm : y1 + padY;
       const outer = new Float32Array([
-        ox0, oy0, 0.04, ox1, oy0, 0.04,
-        ox1, oy0, 0.04, ox1, oy1, 0.04,
-        ox1, oy1, 0.04, ox0, oy1, 0.04,
-        ox0, oy1, 0.04, ox0, oy0, 0.04,
+        ox0, oy0, -0.02, ox1, oy0, -0.02,
+        ox1, oy0, -0.02, ox1, oy1, -0.02,
+        ox1, oy1, -0.02, ox0, oy1, -0.02,
+        ox0, oy1, -0.02, ox0, oy0, -0.02,
       ]);
       this.marginBuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.marginBuf);
@@ -1301,8 +1517,9 @@ export class Viewport3D {
   requestRender(): void {
     if (this.rafPending) return;
     this.rafPending = true;
-    requestAnimationFrame(() => {
+    this.rafId = requestAnimationFrame(() => {
       this.rafPending = false;
+      this.rafId = null;
       this.render();
     });
   }
@@ -1312,7 +1529,8 @@ export class Viewport3D {
     eye: [number, number, number];
   } {
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const proj = mat4Perspective((36 * Math.PI) / 180, aspect, 1.0, 4800);
+    const farPlane = Math.max(4800, this.distance * 4.5);
+    const proj = mat4Perspective((36 * Math.PI) / 180, aspect, 1.0, farPlane);
 
     const cosP = Math.cos(this.pitch);
     const eye: [number, number, number] = [
@@ -1347,6 +1565,7 @@ export class Viewport3D {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     // 0. Draw seamless warm alabaster studio paper sweep
+    gl.disable(gl.CULL_FACE);
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.useProgram(this.bgProg);
@@ -1356,11 +1575,10 @@ export class Viewport3D {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.disableVertexAttribArray(this.bgLocs.aQuad);
     gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(true);
 
     const { mvp, eye } = this.getCameraMatrices();
 
-    // 1. Draw subtle warm taupe floor grid & optional bed border
+    // 1. Draw subtle warm taupe floor grid & optional bed border (depthMask stays false — always behind solid meshes)
     const ll = this.lineLocs;
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(ll.uMvp, false, mvp);
@@ -1392,9 +1610,8 @@ export class Viewport3D {
     }
     gl.disableVertexAttribArray(ll.aPos);
 
-    // 2. Draw soft studio contact shadows on floor beneath opaque bins
+    // 2. Draw soft studio contact shadows on floor beneath opaque bins (depthMask stays false)
     const sl = this.shadowLocs;
-    gl.depthMask(false);
     gl.useProgram(this.shadowProg);
     gl.uniformMatrix4fv(sl.uMvp, false, mvp);
     gl.enableVertexAttribArray(sl.aPos);
@@ -1414,27 +1631,35 @@ export class Viewport3D {
     gl.disableVertexAttribArray(sl.aLocal);
     gl.depthMask(true);
 
-    // 3. Draw luminous matte-clay solid meshes (pre-sorted: opaque first, then ghost overlays)
+    // 3. Draw luminous matte-clay solid meshes (outward CCW manifold meshes -> backface culling cuts 50% overdraw)
     const ml = this.meshLocs;
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
     gl.useProgram(this.meshProg);
     gl.uniformMatrix4fv(ml.uMvp, false, mvp);
     gl.uniformMatrix4fv(ml.uModel, false, IDENTITY_MAT4);
     gl.uniform3fv(ml.uCamPos, eye);
     gl.enableVertexAttribArray(ml.aPos);
     gl.enableVertexAttribArray(ml.aNorm);
+    if (ml.aCavity >= 0) gl.enableVertexAttribArray(ml.aCavity);
 
     for (const item of this.uploaded) {
       gl.depthMask(!item.ghost);
       if (item.flushOverlay) {
-        gl.polygonOffset(-1.5, -2.0);
+        gl.polygonOffset(-0.8, -1.0);
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, item.posBuf);
       gl.vertexAttribPointer(ml.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, item.normBuf);
       gl.vertexAttribPointer(ml.aNorm, 3, gl.FLOAT, false, 0, 0);
+      if (ml.aCavity >= 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, item.cavityBuf);
+        gl.vertexAttribPointer(ml.aCavity, 1, gl.FLOAT, false, 0, 0);
+      }
       gl.uniform3fv(ml.uColor, item.color);
       gl.uniform1f(ml.uAlpha, item.ghost ? 0.44 : 1.0);
-      gl.uniform1f(ml.uSelected, item.selected ? 1.0 : 0.0);
+      gl.uniform1f(ml.uSelected, item.selected && !item.isLabel ? 1.0 : 0.0);
+      gl.uniform1f(ml.uIsLabel, item.isLabel ? 1.0 : 0.0);
       gl.uniform3fv(ml.uBoxCenter, item.boxCenter);
       gl.uniform3fv(ml.uBoxHalf, item.boxHalf);
       gl.drawArrays(gl.TRIANGLES, 0, item.vertCount);
@@ -1442,11 +1667,13 @@ export class Viewport3D {
         gl.polygonOffset(1.0, 1.0);
       }
     }
-    gl.depthMask(true);
+    gl.disable(gl.CULL_FACE);
     gl.disableVertexAttribArray(ml.aPos);
     gl.disableVertexAttribArray(ml.aNorm);
+    if (ml.aCavity >= 0) gl.disableVertexAttribArray(ml.aCavity);
 
     // 4. Draw ultra-subtle warm clay feature edges (or lazy-built full wireframe when toggled)
+    gl.depthMask(false);
     gl.useProgram(this.lineProg);
     gl.uniformMatrix4fv(ll.uMvp, false, mvp);
     gl.uniform1f(ll.uFadeRadius, 0.0);
@@ -1462,7 +1689,7 @@ export class Viewport3D {
       if (!buf || cnt === 0) continue;
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.vertexAttribPointer(ll.aPos, 3, gl.FLOAT, false, 0, 0);
-      if (item.selected) {
+      if (item.selected && !item.isLabel) {
         gl.uniform4fv(ll.uLineColor, COL_EDGE_SELECTED);
       } else if (item.ghost) {
         gl.uniform4fv(ll.uLineColor, COL_EDGE_GHOST);
@@ -1472,6 +1699,7 @@ export class Viewport3D {
       gl.drawArrays(gl.LINES, 0, cnt);
     }
     gl.disableVertexAttribArray(ll.aPos);
+    gl.depthMask(true);
   }
 
   private renderCanvas2DFallback(): void {
@@ -1485,11 +1713,12 @@ export class Viewport3D {
     ctx.fillRect(0, 0, w, h);
 
     const { mvp } = this.getCameraMatrices();
-    const project = (x: number, y: number, z: number): [number, number, number] => {
+    const project = (x: number, y: number, z: number): [number, number, number] | null => {
       const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
       const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
       const cz = mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14];
-      const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15] || 1;
+      const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+      if (cw <= 0.1) return null;
       return [((cx / cw) * 0.5 + 0.5) * w, (0.5 - (cy / cw) * 0.5) * h, cz / cw];
     };
 
@@ -1505,6 +1734,7 @@ export class Viewport3D {
         const p0 = project(pos[i0], pos[i0 + 1], pos[i0 + 2]);
         const p1 = project(pos[i1], pos[i1 + 1], pos[i1 + 2]);
         const p2 = project(pos[i2], pos[i2 + 1], pos[i2 + 2]);
+        if (!p0 || !p1 || !p2) continue;
         const cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
         if (cross >= 0) continue;
 
@@ -1548,6 +1778,11 @@ export class Viewport3D {
   }
 
   dispose(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+      this.rafPending = false;
+    }
     this.eventAbort.abort();
     this.resizeObserver.disconnect();
     if (this.gl) {
@@ -1561,6 +1796,8 @@ export class Viewport3D {
       if (this.shadowProg) gl.deleteProgram(this.shadowProg);
       if (this.meshProg) gl.deleteProgram(this.meshProg);
       if (this.lineProg) gl.deleteProgram(this.lineProg);
+      this.gl = null;
     }
+    this.ctx2d = null;
   }
 }
