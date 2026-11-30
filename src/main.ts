@@ -3947,7 +3947,7 @@ class GridfinityStudioApp {
             depthMm: this.state.drawerDepthMm,
             align: bp.enabled && bp.includeSpacers ? bp.spacerAlignment : 'centered',
           },
-          showInnerBorder: bp.enabled,
+          showDrawerFrame: bp.enabled,
           centerOrigin: false,
         };
       }

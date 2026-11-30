@@ -24,8 +24,8 @@ export interface FloorGridConfig {
   stepMm: number;
   marginMm?: number;
   outerFrame?: { widthMm: number; depthMm: number; align?: 'centered' | 'corner' };
-  /** When false in drawer mode (baseplate disabled), draws only the single physical drawer perimeter with no inner baseplate rectangle. */
-  showInnerBorder?: boolean;
+  /** When false in drawer mode (baseplate disabled), draws no floor frame/outline at all. */
+  showDrawerFrame?: boolean;
   centerOrigin: boolean;
 }
 
@@ -1434,29 +1434,11 @@ export class Viewport3D {
     const y0 = floor.centerOrigin ? -d / 2 : 0;
     const y1 = floor.centerOrigin ? d / 2 : d;
 
-    // Show crisp perimeter border only on Drawer and Print Bed modes (no box frame in Single Bin studio!)
+    // Show perimeter border only on Print Bed mode or Drawer mode when baseplate frame is enabled
     if (!isStudioSweep) {
-      if (floor.mode === 'drawer' && floor.showInnerBorder === false) {
-        // Baseplate disabled: draw ONLY the single physical drawer perimeter (no inner baseplate remnant)
-        const fw = floor.outerFrame ? Math.max(w, floor.outerFrame.widthMm) : w;
-        const fd = floor.outerFrame ? Math.max(d, floor.outerFrame.depthMm) : d;
-        const isCorner = floor.outerFrame?.align === 'corner';
-        const padX = Math.max(0, (fw - w) / 2);
-        const padY = Math.max(0, (fd - d) / 2);
-        const bx0 = isCorner ? x0 : x0 - padX;
-        const bx1 = isCorner ? x0 + fw : x1 + padX;
-        const by0 = isCorner ? y0 : y0 - padY;
-        const by1 = isCorner ? y0 + fd : y1 + padY;
-        const border = new Float32Array([
-          bx0, by0, -0.02, bx1, by0, -0.02,
-          bx1, by0, -0.02, bx1, by1, -0.02,
-          bx1, by1, -0.02, bx0, by1, -0.02,
-          bx0, by1, -0.02, bx0, by0, -0.02,
-        ]);
-        this.borderBuf = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.borderBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, border, gl.STATIC_DRAW);
-        this.borderVertCount = 8;
+      if (floor.mode === 'drawer' && floor.showDrawerFrame === false) {
+        this.borderBuf = null;
+        this.borderVertCount = 0;
         this.marginBuf = null;
         this.marginVertCount = 0;
         return;
