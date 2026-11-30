@@ -40,7 +40,7 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
       });
 
       expect(classifyCustomShapeKind(bin)).toBe('L');
-      const { mesh, metrics } = generateBinMesh(bin, 'trycer');
+      const { mesh, metrics } = generateBinMesh(bin);
       const report = validateMesh(mesh);
 
       expect(report.isWatertight, `L rot=${rot} watertight`).toBe(true);
@@ -55,7 +55,6 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
       // Volume of a 4-cell L-shape must be strictly less than a full 3x2 (6-cell) bin
       const fullRect = generateBinMesh(
         createDefaultBin({ gridX, gridY, heightPreset: bin.heightPreset, stackable: true }),
-        'trycer',
       );
       expect(metrics.volumeCm3).toBeLessThan(fullRect.metrics.volumeCm3);
 
@@ -109,7 +108,7 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
       });
 
       expect(classifyCustomShapeKind(bin), s.name).toBe(s.kind);
-      const { mesh } = generateBinMesh(bin, 'trycer');
+      const { mesh } = generateBinMesh(bin);
       const report = validateMesh(mesh);
 
       expect(report.isWatertight, `${s.name} watertight`).toBe(true);
@@ -134,14 +133,14 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
       labelShelf: true,
     });
 
-    const { mesh, metrics } = generateBinMesh(lBin, 'trycer');
+    const { mesh, metrics } = generateBinMesh(lBin);
     const report = validateMesh(mesh);
 
     expect(report.isWatertight).toBe(true);
     expect(report.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
     expect(report.bounds.sizeY).toBeCloseTo(2 * 42 - 0.5, 2);
     expect(report.bounds.maxZ).toBeCloseTo(metrics.totalHeight, 2);
-    expect(buildBinFilename(lBin, 'trycer')).toContain('l_3x2_4u');
+    expect(buildBinFilename(lBin)).toContain('l_3x2_4u');
     expect(describeBinShape(lBin)).toBe('L 3×2');
   });
 
@@ -169,7 +168,6 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
       replaceExisting: false,
       maxBedUnits: 4,
       heightPreset: 'half',
-      heightSystem: 'trycer',
       stackable: true,
     });
     expect(af.filledCells).toBe(6);
@@ -285,7 +283,7 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
         heightPreset: 'half',
         stackable: true,
       });
-      const { mesh } = generateBinMesh(bin, 'trycer');
+      const { mesh } = generateBinMesh(bin);
       expect(validateMesh(mesh).isWatertight, shape.title).toBe(true);
     }
   });

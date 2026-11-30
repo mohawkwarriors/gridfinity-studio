@@ -1,3 +1,4 @@
+import { resolveBinHeightU } from '../core/constants';
 import { getCellSupportMap, type CellSupportInfo } from '../core/layerUtils';
 import {
   cellKey,
@@ -12,7 +13,7 @@ import {
   normalizeShapeCells,
   pickLabelInscribedRect,
 } from '../core/shapeUtils';
-import type { BinConfig, CellCoord, DrawerLayer, HeightSystem } from '../core/types';
+import type { BinConfig, CellCoord, DrawerLayer } from '../core/types';
 
 export interface DrawerGridCallbacks {
   onSelectBin: (binId: string) => void;
@@ -175,7 +176,6 @@ export function renderDrawerGrid(
   rows: number,
   bins: BinConfig[],
   selectedBinId: string,
-  heightSystem: HeightSystem,
   callbacks: DrawerGridCallbacks,
   layerOpts: DrawerGridLayerOptions = {},
 ): void {
@@ -188,7 +188,7 @@ export function renderDrawerGrid(
   const topBins = allBins.filter((b) => (b.drawerLayer ?? 0) === 1);
 
   const supportMap: Map<string, CellSupportInfo> | null =
-    activeLayer === 1 ? getCellSupportMap(allBins, cols, rows, heightSystem) : null;
+    activeLayer === 1 ? getCellSupportMap(allBins, cols, rows) : null;
   const topOccupiedSet = buildOccupiedSet(topBins, cols, rows);
 
   const isDense = cols > 8 || rows > 6;
@@ -462,12 +462,7 @@ export function renderDrawerGrid(
     const dx = bin.drawerX!;
     const dy = bin.drawerY!;
 
-    const hTag =
-      heightSystem === 'trycer'
-        ? bin.heightPreset === 'full'
-          ? 'F'
-          : 'H'
-        : `${bin.useCustomU ? bin.customU : bin.heightPreset === 'full' ? 6 : 3}U`;
+    const hTag = `${resolveBinHeightU(bin)}U`;
 
     const hasUpperOverlay =
       activeLayer === 0 &&

@@ -56,7 +56,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
 
     for (const mode of ['flush', 'recessed'] as const) {
       for (const bin of testCases) {
-        const { mesh, metrics } = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode });
+        const { mesh, metrics } = generateBinMesh(bin, { ...DEFAULT_LABEL_STYLE, mode });
         const report = validateMesh(mesh);
 
         expect(report.isWatertight, `${mode}:${bin.labelText} watertight`).toBe(true);
@@ -101,7 +101,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       labelShelf: true,
       labelText: 'PENCILS',
     });
-    const wideRes = generateBinMesh(wide4x1, 'trycer', DEFAULT_LABEL_STYLE);
+    const wideRes = generateBinMesh(wide4x1, DEFAULT_LABEL_STYLE);
     expect(wideRes.metrics.labelShelfSuppressed).toBe(false);
     expect(validateMesh(wideRes.mesh).isWatertight).toBe(true);
 
@@ -137,13 +137,12 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       labelText: 'SCREWS',
     });
 
-    const blankRes = generateBinMesh({ ...bin, labelText: '' }, 'trycer', DEFAULT_LABEL_STYLE);
+    const blankRes = generateBinMesh({ ...bin, labelText: '' }, DEFAULT_LABEL_STYLE);
     const blankGlyphs = (blankRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_glyph_'));
     expect(blankGlyphs.length).toBe(0);
 
     const notchedRes = generateBinMesh(
       { ...bin, notches: { north: true, south: false, east: false, west: false } },
-      'trycer',
       DEFAULT_LABEL_STYLE,
     );
     expect(notchedRes.metrics.labelShelfSuppressed).toBe(true);
@@ -182,7 +181,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       });
       expect(getLabelShelfWall(bin)).toBe(side);
 
-      const { mesh, metrics } = generateBinMesh(bin, 'trycer', DEFAULT_LABEL_STYLE);
+      const { mesh, metrics } = generateBinMesh(bin, DEFAULT_LABEL_STYLE);
       const report = validateMesh(mesh);
       expect(report.isWatertight, `${side} watertight`).toBe(true);
       expect(report.openEdges, `${side} openEdges`).toBe(0);
@@ -190,7 +189,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       expect(report.signedVolumeMm3, `${side} positive signed volume`).toBeGreaterThan(0);
       expect(metrics.labelShelfSuppressed).toBe(false);
 
-      const recessedRes = generateBinMesh(bin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'recessed' });
+      const recessedRes = generateBinMesh(bin, { ...DEFAULT_LABEL_STYLE, mode: 'recessed' });
       const recessedReport = validateMesh(recessedRes.mesh);
       expect(recessedReport.isWatertight, `${side} recessed watertight`).toBe(true);
       expect(recessedReport.openEdges, `${side} recessed openEdges`).toBe(0);
@@ -291,7 +290,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
     // Selecting the tab East segment emits strictly 1 label_shelf (never duplicates on other East segments!)
     const tabBin = { ...baseBin, labelSegmentKey: tabEast.key };
     expect(resolveLabelShelfSegment(tabBin)?.key).toBe(tabEast.key);
-    const tabRes = generateBinMesh(tabBin, 'trycer', DEFAULT_LABEL_STYLE);
+    const tabRes = generateBinMesh(tabBin, DEFAULT_LABEL_STYLE);
     const tabShelves = (tabRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_shelf'));
     expect(tabShelves).toHaveLength(1);
     expect(validateMesh(tabRes.mesh).isWatertight).toBe(true);
@@ -300,7 +299,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
     // Switching to another East segment moves the single shelf cleanly to that portion
     const innerBin = { ...baseBin, labelSegmentKey: innerEast.key };
     expect(resolveLabelShelfSegment(innerBin)?.key).toBe(innerEast.key);
-    const innerRes = generateBinMesh(innerBin, 'trycer', { ...DEFAULT_LABEL_STYLE, mode: 'recessed' });
+    const innerRes = generateBinMesh(innerBin, { ...DEFAULT_LABEL_STYLE, mode: 'recessed' });
     const innerShelves = (innerRes.mesh.components ?? []).filter((c) => c.name.startsWith('label_shelf'));
     expect(innerShelves).toHaveLength(1);
     expect(validateMesh(innerRes.mesh).isWatertight).toBe(true);
@@ -309,7 +308,6 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
     // 1u tab East segment is NOT suppressed when East side notches exist elsewhere
     const notchedTabRes = generateBinMesh(
       { ...tabBin, notches: { north: false, south: false, east: true, west: false } },
-      'trycer',
       DEFAULT_LABEL_STYLE,
     );
     expect(notchedTabRes.metrics.labelShelfSuppressed).toBe(false);
@@ -328,7 +326,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       labelShelf: true,
       labelText: 'M3×10 STAINLESS BOLTS 24',
     });
-    const longRes = generateBinMesh(long1u, 'trycer', DEFAULT_LABEL_STYLE);
+    const longRes = generateBinMesh(long1u, DEFAULT_LABEL_STYLE);
     const longRep = validateMesh(longRes.mesh);
     expect(longRep.isWatertight).toBe(true);
     expect(longRep.bounds.sizeX).toBeCloseTo(42 - 0.5, 2);
@@ -343,7 +341,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       labelShelf: true,
       labelText: 'SHALLOW',
     });
-    const shallowRes = generateBinMesh(shallow2U, 'standard', DEFAULT_LABEL_STYLE);
+    const shallowRes = generateBinMesh(shallow2U, DEFAULT_LABEL_STYLE);
     expect(shallowRes.metrics.labelShelfSuppressed).toBe(true);
     expect(validateMesh(shallowRes.mesh).isWatertight).toBe(true);
 
@@ -357,7 +355,7 @@ describe('Uniform 3D Embossed Labels & 1:1 Printable SVG Label Sheet', () => {
       labelSide: 'east',
       labelText: 'WRENCHES',
     });
-    const adjRes = generateBinMesh(adjNotch, 'trycer', DEFAULT_LABEL_STYLE);
+    const adjRes = generateBinMesh(adjNotch, DEFAULT_LABEL_STYLE);
     const adjRep = validateMesh(adjRes.mesh);
     expect(adjRep.isWatertight).toBe(true);
     expect(adjRep.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);

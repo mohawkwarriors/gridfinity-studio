@@ -15,12 +15,13 @@ import {
 import { createInitialState } from '../src/core/stateSanitizer';
 
 describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
-  it('validates Layer 2 support strictly on stackable Half-height Layer 1 trays with uniform Z', () => {
-    const l1Full = createDefaultBin({
-      id: 'l1-full',
+  it('validates Layer 2 support strictly on stackable <=10U Layer 1 trays with uniform Z', () => {
+    const l1Tall = createDefaultBin({
+      id: 'l1-tall',
       gridX: 2,
       gridY: 2,
-      heightPreset: 'full',
+      useCustomU: true,
+      customU: 12,
       stackable: true,
       drawerX: 0,
       drawerY: 0,
@@ -30,7 +31,7 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
       id: 'l1-half',
       gridX: 2,
       gridY: 2,
-      heightPreset: 'half',
+      heightPreset: 'half', // 3U: 21.0 + 4.4 = 25.4 mm
       stackable: true,
       drawerX: 2,
       drawerY: 0,
@@ -47,23 +48,23 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
       drawerLayer: 0,
     });
 
-    const bins = [l1Full, l1Half, l1FlatHalf];
-    // Over stackable Half tray -> valid with exact Trycer stackZ (35.4 - 4.3 = 31.1 mm)
-    const validRes = isLayer2CellsValid(bins, 6, 4, [[2, 0], [3, 0], [2, 1], [3, 1]], 'trycer');
+    const bins = [l1Tall, l1Half, l1FlatHalf];
+    // Over stackable 3U tray -> valid with exact stackZ (25.4 - 4.3 = 21.1 mm)
+    const validRes = isLayer2CellsValid(bins, 6, 4, [[2, 0], [3, 0], [2, 1], [3, 1]]);
     expect(validRes.valid).toBe(true);
-    expect(validRes.stackZ).toBeCloseTo(GF.TRYCER_HALF_TOTAL - GF.STACK_OVERLAP, 2);
+    expect(validRes.stackZ).toBeCloseTo(GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP, 2);
 
-    // Over Full tray -> blocked
-    const fullRes = isLayer2CellsValid(bins, 6, 4, [[0, 0], [1, 0]], 'trycer');
-    expect(fullRes.valid).toBe(false);
-    expect(fullRes.reason).toBe('unsupported');
+    // Over 12U tray (>10U) -> blocked
+    const tallRes = isLayer2CellsValid(bins, 6, 4, [[0, 0], [1, 0]]);
+    expect(tallRes.valid).toBe(false);
+    expect(tallRes.reason).toBe('unsupported');
 
     // Over non-stackable Half tray -> blocked
-    const flatRes = isLayer2CellsValid(bins, 6, 4, [[4, 0]], 'trycer');
+    const flatRes = isLayer2CellsValid(bins, 6, 4, [[4, 0]]);
     expect(flatRes.valid).toBe(false);
 
     // Over empty floor -> blocked
-    const emptyRes = isLayer2CellsValid(bins, 6, 4, [[0, 3]], 'trycer');
+    const emptyRes = isLayer2CellsValid(bins, 6, 4, [[0, 3]]);
     expect(emptyRes.valid).toBe(false);
   });
 
@@ -72,7 +73,7 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
       id: 'l1',
       gridX: 2,
       gridY: 2,
-      heightPreset: 'half',
+      heightPreset: 'half', // 3U -> 25.4 mm
       stackable: true,
       drawerX: 0,
       drawerY: 0,
@@ -82,7 +83,7 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
       id: 'l2',
       gridX: 2,
       gridY: 2,
-      heightPreset: 'half',
+      heightPreset: 'half', // 3U -> 25.4 mm
       stackable: true,
       drawerX: 0,
       drawerY: 0,
@@ -90,31 +91,31 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
     });
     const bins = [l1, l2];
 
-    const seated = computeBinDrawerZ(l2, bins, 6, 4, 'trycer', 0, false);
+    const seated = computeBinDrawerZ(l2, bins, 6, 4, 0, false);
     expect(seated.supported).toBe(true);
-    expect(seated.z).toBeCloseTo(31.1, 2); // 31.1 + 35.4 = 66.5 mm = exact Trycer Full
+    expect(seated.z).toBeCloseTo(21.1, 2); // 21.1 + 25.4 = 46.5 mm (~6U)
 
-    const exploded = computeBinDrawerZ(l2, bins, 6, 4, 'trycer', 2.0, true);
-    expect(exploded.z).toBeCloseTo(31.1 + 2.0 + GF.EXPLODE_GAP_MM, 2);
+    const exploded = computeBinDrawerZ(l2, bins, 6, 4, 2.0, true);
+    expect(exploded.z).toBeCloseTo(21.1 + 2.0 + GF.EXPLODE_GAP_MM, 2);
 
-    // Fits inside 67 mm drawer with skeleton baseplate, fails inside 60 mm drawer
-    expect(computeStackValidationIssues(bins, 6, 4, 'trycer', 67, 0).length).toBe(0);
-    const issues = computeStackValidationIssues(bins, 6, 4, 'trycer', 60, 0);
+    // Fits inside 47 mm drawer with skeleton baseplate, fails inside 42 mm drawer
+    expect(computeStackValidationIssues(bins, 6, 4, 47, 0).length).toBe(0);
+    const issues = computeStackValidationIssues(bins, 6, 4, 42, 0);
     expect(issues.some((i) => i.kind === 'too_tall')).toBe(true);
 
     // Orphaned L2 bin never produces NaN
-    const orphanSeated = computeBinDrawerZ(l2, [l2], 6, 4, 'trycer', 0, false);
+    const orphanSeated = computeBinDrawerZ(l2, [l2], 6, 4, 0, false);
     expect(Number.isFinite(orphanSeated.z)).toBe(true);
     expect(orphanSeated.supported).toBe(false);
   });
 
   it('autofills and optimizes Layer 2 strictly within supported Layer 1 cells', () => {
-    const l1Full = createDefaultBin({
-      id: 'l1-full',
+    const l1Unstackable = createDefaultBin({
+      id: 'l1-unstackable',
       gridX: 2,
       gridY: 2,
       heightPreset: 'full',
-      stackable: true,
+      stackable: false,
       drawerX: 0,
       drawerY: 0,
       drawerLayer: 0,
@@ -129,7 +130,7 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
       drawerY: 0,
       drawerLayer: 0,
     });
-    const sup = getCellSupportMap([l1Full, l1Half], 6, 4, 'trycer');
+    const sup = getCellSupportMap([l1Unstackable, l1Half], 6, 4);
     const supportZMap = new Map<string, number>();
     for (const [k, v] of sup) {
       if (v.canStack) supportZMap.set(k, v.stackZ);
@@ -140,7 +141,6 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
       replaceExisting: true,
       maxBedUnits: 5,
       heightPreset: 'half',
-      heightSystem: 'trycer',
       stackable: true,
       targetLayer: 1,
       supportZMap,

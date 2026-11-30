@@ -10,9 +10,9 @@ import {
 import { validateMesh } from '../src/core/meshValidator';
 
 describe('Gridfinity Geometry Engine', () => {
-  it('generates exact Trycer Full (66.5 mm) and Half (35.4 mm) stackable dimensions', () => {
+  it('generates exact 7mm U Full (6U = 46.4 mm) and Half (3U = 25.4 mm) stackable dimensions', () => {
     const fullBin = createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'full', stackable: true });
-    const { mesh: fullMesh, metrics: fullMetrics } = generateBinMesh(fullBin, 'trycer');
+    const { mesh: fullMesh, metrics: fullMetrics } = generateBinMesh(fullBin);
     const fullReport = validateMesh(fullMesh);
 
     expect(fullReport.isWatertight).toBe(true);
@@ -24,19 +24,19 @@ describe('Gridfinity Geometry Engine', () => {
     expect(fullReport.bounds.sizeX).toBeCloseTo(2 * 42 - 0.5, 2); // 83.5 mm
     expect(fullReport.bounds.sizeY).toBeCloseTo(2 * 42 - 0.5, 2); // 83.5 mm
     expect(fullReport.bounds.minZ).toBeCloseTo(0, 3);
-    expect(fullReport.bounds.maxZ).toBeCloseTo(66.5, 2);
-    expect(fullMetrics.totalHeight).toBeCloseTo(66.5, 2);
+    expect(fullReport.bounds.maxZ).toBeCloseTo(46.4, 2);
+    expect(fullMetrics.totalHeight).toBeCloseTo(46.4, 2);
 
     const halfBin = createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'half', stackable: true });
-    const { mesh: halfMesh, metrics: halfMetrics } = generateBinMesh(halfBin, 'trycer');
+    const { mesh: halfMesh, metrics: halfMetrics } = generateBinMesh(halfBin);
     const halfReport = validateMesh(halfMesh);
 
     expect(halfReport.isWatertight).toBe(true);
-    expect(halfReport.bounds.maxZ).toBeCloseTo(35.4, 2);
-    expect(halfMetrics.totalHeight).toBeCloseTo(35.4, 2);
+    expect(halfReport.bounds.maxZ).toBeCloseTo(25.4, 2);
+    expect(halfMetrics.totalHeight).toBeCloseTo(25.4, 2);
 
-    // Two stacked half-height bins equal one full-height bin (35.4 + 35.4 - 4.3 = 66.5)
-    expect(halfMetrics.totalHeight * 2 - GF.STACK_OVERLAP).toBeCloseTo(fullMetrics.totalHeight, 2);
+    // Two stacked 3U bins reach 25.4 + 25.4 - 4.3 = 46.5 mm (within 0.1 mm of 6U)
+    expect(halfMetrics.totalHeight * 2 - GF.STACK_OVERLAP).toBeCloseTo(46.5, 2);
   });
 
   it('produces watertight manifold meshes across 1x1, 3x2, 4x1, and 5x4 footprints', () => {
@@ -50,7 +50,7 @@ describe('Gridfinity Geometry Engine', () => {
 
     for (const [gx, gy] of sizes) {
       const bin = createDefaultBin({ gridX: gx, gridY: gy, heightPreset: 'half', stackable: true });
-      const { mesh } = generateBinMesh(bin, 'trycer');
+      const { mesh } = generateBinMesh(bin);
       const report = validateMesh(mesh);
 
       expect(report.isWatertight, `${gx}x${gy} watertight`).toBe(true);
@@ -68,15 +68,15 @@ describe('Gridfinity Geometry Engine', () => {
       stackable: true,
       notches: { north: true, south: true, east: true, west: true },
     });
-    const { mesh } = generateBinMesh(bin, 'trycer');
+    const { mesh } = generateBinMesh(bin);
     const report = validateMesh(mesh);
 
     expect(report.isWatertight).toBe(true);
-    // Corner stacking lip posts still reach full 35.4 mm height
-    expect(report.bounds.maxZ).toBeCloseTo(35.4, 2);
+    // Corner stacking lip posts still reach full 3U (25.4 mm) height
+    expect(report.bounds.maxZ).toBeCloseTo(25.4, 2);
   });
 
-  it('supports non-stackable flat rim bins and standard Gridfinity 7mm U heights', () => {
+  it('supports non-stackable flat rim bins and custom Gridfinity 7mm U heights', () => {
     const flatBin = createDefaultBin({
       gridX: 2,
       gridY: 1,
@@ -84,21 +84,22 @@ describe('Gridfinity Geometry Engine', () => {
       stackable: false,
       notches: { north: true, south: true, east: false, west: false },
     });
-    const { mesh: flatMesh } = generateBinMesh(flatBin, 'trycer');
+    const { mesh: flatMesh } = generateBinMesh(flatBin);
     const flatReport = validateMesh(flatMesh);
     expect(flatReport.isWatertight).toBe(true);
-    expect(flatReport.bounds.maxZ).toBeCloseTo(35.4 - GF.LIP_HEIGHT, 2);
+    expect(flatReport.bounds.maxZ).toBeCloseTo(3 * 7, 2); // 21.0 mm
 
-    const std6U = createDefaultBin({
+    const std9U = createDefaultBin({
       gridX: 2,
       gridY: 2,
-      heightPreset: 'full',
+      useCustomU: true,
+      customU: 9,
       stackable: true,
     });
-    const { mesh: stdMesh } = generateBinMesh(std6U, 'standard');
+    const { mesh: stdMesh } = generateBinMesh(std9U);
     const stdReport = validateMesh(stdMesh);
     expect(stdReport.isWatertight).toBe(true);
-    expect(stdReport.bounds.maxZ).toBeCloseTo(6 * 7 + GF.LIP_HEIGHT, 2); // 46.4 mm
+    expect(stdReport.bounds.maxZ).toBeCloseTo(9 * 7 + GF.LIP_HEIGHT, 2); // 67.4 mm
   });
 
   it('produces watertight interior dividers, front floor scoop, and back label shelf without outer protrusion', () => {
@@ -114,14 +115,14 @@ describe('Gridfinity Geometry Engine', () => {
       labelShelf: true,
     });
 
-    const { mesh, metrics } = generateBinMesh(bin, 'trycer');
+    const { mesh, metrics } = generateBinMesh(bin);
     const report = validateMesh(mesh);
 
     expect(report.isWatertight).toBe(true);
     expect(metrics.labelShelfSuppressed).toBe(false);
     expect(report.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
     expect(report.bounds.sizeY).toBeCloseTo(2 * 42 - 0.5, 2);
-    expect(report.bounds.maxZ).toBeCloseTo(66.5, 2);
+    expect(report.bounds.maxZ).toBeCloseTo(46.4, 2);
   });
 
   it('auto-suppresses back label shelf when North wall is notched to prevent floating overhangs', () => {
@@ -131,15 +132,15 @@ describe('Gridfinity Geometry Engine', () => {
       notches: { north: true, south: false, east: false, west: false },
       labelShelf: true,
     });
-    const { mesh, metrics } = generateBinMesh(bin, 'trycer');
+    const { mesh, metrics } = generateBinMesh(bin);
     const report = validateMesh(mesh);
     expect(report.isWatertight).toBe(true);
     expect(metrics.labelShelfSuppressed).toBe(true);
   });
 
   it('merges transformed meshes cleanly for multi-bin plate export', () => {
-    const b1 = generateBinMesh(createDefaultBin({ gridX: 1, gridY: 1 }), 'trycer').mesh;
-    const b2 = generateBinMesh(createDefaultBin({ gridX: 2, gridY: 1 }), 'trycer').mesh;
+    const b1 = generateBinMesh(createDefaultBin({ gridX: 1, gridY: 1 })).mesh;
+    const b2 = generateBinMesh(createDefaultBin({ gridX: 2, gridY: 1 })).mesh;
     const merged = mergeMeshes([
       transformMesh(b1, 30, 30, 0, false),
       transformMesh(b2, 110, 50, 0, true),
@@ -161,7 +162,7 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoop: true,
       labelShelf: true,
     });
-    const tinyReport = validateMesh(generateBinMesh(tinyExtreme, 'standard').mesh);
+    const tinyReport = validateMesh(generateBinMesh(tinyExtreme).mesh);
     expect(tinyReport.isWatertight).toBe(true);
     expect(tinyReport.signedVolumeMm3).toBeGreaterThan(0);
 
@@ -174,7 +175,7 @@ describe('Gridfinity Geometry Engine', () => {
       dividersX: 2,
       dividersY: 2,
     });
-    const maxReport = validateMesh(generateBinMesh(maxBin, 'trycer').mesh);
+    const maxReport = validateMesh(generateBinMesh(maxBin).mesh);
     expect(maxReport.isWatertight).toBe(true);
     expect(maxReport.bounds.sizeX).toBeCloseTo(7 * 42 - 0.5, 2);
     expect(maxReport.bounds.sizeY).toBeCloseTo(7 * 42 - 0.5, 2);
@@ -183,11 +184,9 @@ describe('Gridfinity Geometry Engine', () => {
   it('uses adaptive wall subdivision to keep un-notched bins lean while preserving notched curve resolution', () => {
     const solid = generateBinMesh(
       createDefaultBin({ gridX: 3, gridY: 3, notches: { north: false, south: false, east: false, west: false } }),
-      'trycer',
     );
     const notched = generateBinMesh(
       createDefaultBin({ gridX: 3, gridY: 3, notches: { north: true, south: true, east: true, west: true } }),
-      'trycer',
     );
     expect(validateMesh(solid.mesh).isWatertight).toBe(true);
     expect(validateMesh(notched.mesh).isWatertight).toBe(true);
@@ -204,7 +203,7 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoopFull: true,
       labelShelf: true,
     });
-    const fullRes = generateBinMesh(wallFull, 'trycer');
+    const fullRes = generateBinMesh(wallFull);
     const fullReport = validateMesh(fullRes.mesh);
     expect(fullReport.isWatertight).toBe(true);
     expect(fullReport.openEdges).toBe(0);
@@ -246,7 +245,7 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoopRadius: 10,
       labelShelf: true,
     });
-    const tapRes = generateBinMesh(taperedBin, 'trycer');
+    const tapRes = generateBinMesh(taperedBin);
     const tapReport = validateMesh(tapRes.mesh);
     expect(tapReport.isWatertight).toBe(true);
     expect(tapReport.openEdges).toBe(0);
@@ -267,11 +266,9 @@ describe('Gridfinity Geometry Engine', () => {
     };
     const rSmall = generateBinMesh(
       createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'full', floorScoop: true, floorScoopRadius: 5 }),
-      'trycer',
     );
     const rLarge = generateBinMesh(
       createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'full', floorScoop: true, floorScoopRadius: 18 }),
-      'trycer',
     );
     expect(validateMesh(rSmall.mesh).isWatertight).toBe(true);
     expect(validateMesh(rLarge.mesh).isWatertight).toBe(true);
@@ -282,7 +279,7 @@ describe('Gridfinity Geometry Engine', () => {
 
   it('disallows side notches on 1x1 bins and 1-unit-wide walls', () => {
     const oneUnitStraightLen = GF.PITCH - GF.CLEARANCE_XY - 2 * GF.OUTER_RADIUS; // 34.0 mm
-    const bodyHeight = GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT;
+    const bodyHeight = GF.STANDARD_HALF_U * GF.UNIT_Z;
     for (const u of [-15, -5, 0, 5, 15]) {
       const prof = evaluateNotchProfile(u, oneUnitStraightLen, bodyHeight, true, true);
       expect(prof.zRim).toBeCloseTo(bodyHeight, 6);
@@ -298,7 +295,6 @@ describe('Gridfinity Geometry Engine', () => {
         stackable: true,
         notches: { north: false, south: false, east: false, west: false },
       }),
-      'trycer',
     );
     const forcedNotch1x1 = generateBinMesh(
       createDefaultBin({
@@ -308,7 +304,6 @@ describe('Gridfinity Geometry Engine', () => {
         stackable: true,
         notches: { north: true, south: true, east: true, west: true },
       }),
-      'trycer',
     );
     expect(validateMesh(forcedNotch1x1.mesh).isWatertight).toBe(true);
     // Identical triangle count and vertex positions — no notch cut on 1x1!
@@ -321,7 +316,7 @@ describe('Gridfinity Geometry Engine', () => {
     // Distances measured inward from the outer bin edge (3.75 mm corner arc + shoulder + S-curve)
     const sampleDistancesFromEdge = [8, 12, 13.75, 15, 20, 25, 30, 35, 38];
 
-    for (const bodyHeight of [GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT, GF.TRYCER_FULL_TOTAL - GF.LIP_HEIGHT]) {
+    for (const bodyHeight of [GF.STANDARD_HALF_U * GF.UNIT_Z, GF.STANDARD_FULL_U * GF.UNIT_Z]) {
       for (const distFromOuterEdge of sampleDistancesFromEdge) {
         const expected = evaluateNotchProfile(
           lengths[0] / 2 - (distFromOuterEdge - GF.OUTER_RADIUS),
@@ -361,7 +356,6 @@ describe('Gridfinity Geometry Engine', () => {
           stackable: true,
           notches: { north: true, south: true, east: false, west: false },
         }),
-        'trycer',
       );
       const rep = validateMesh(mesh);
       expect(rep.isWatertight).toBe(true);
@@ -372,7 +366,7 @@ describe('Gridfinity Geometry Engine', () => {
 
   it('emits interior dividers seated directly on integer cell seams (2x2 div2, 4x2 div2/4, and L-shapes) without vanishing', () => {
     const bin2x2 = createDefaultBin({ gridX: 2, gridY: 2, dividersX: 2, dividersY: 2, labelShelf: false });
-    const res2x2 = generateBinMesh(bin2x2, 'trycer');
+    const res2x2 = generateBinMesh(bin2x2);
     const rep2x2 = validateMesh(res2x2.mesh);
     expect(rep2x2.isWatertight).toBe(true);
     const comps2x2 = (res2x2.mesh.components ?? []).map((c) => c.name);
@@ -380,7 +374,7 @@ describe('Gridfinity Geometry Engine', () => {
     expect(comps2x2.some((n) => n.startsWith('divider_y'))).toBe(true);
 
     const bin4x2 = createDefaultBin({ gridX: 4, gridY: 2, dividersX: 4, dividersY: 2, labelShelf: false });
-    const res4x2 = generateBinMesh(bin4x2, 'trycer');
+    const res4x2 = generateBinMesh(bin4x2);
     const rep4x2 = validateMesh(res4x2.mesh);
     expect(rep4x2.isWatertight).toBe(true);
     const xDivs = (res4x2.mesh.components ?? []).filter((c) => c.name.startsWith('divider_x'));
@@ -396,7 +390,7 @@ describe('Gridfinity Geometry Engine', () => {
       labelShelf: true,
       labelText: 'PARTS',
     });
-    const lRes = generateBinMesh(lBin, 'trycer');
+    const lRes = generateBinMesh(lBin);
     const lRep = validateMesh(lRes.mesh);
     expect(lRep.isWatertight).toBe(true);
     expect(lRep.bounds.sizeX).toBeCloseTo(3 * 42 - 0.5, 2);
@@ -412,7 +406,7 @@ describe('Gridfinity Geometry Engine', () => {
       labelShelf: true,
       labelSide: 'north',
     });
-    const { mesh, metrics } = generateBinMesh(bin, 'trycer');
+    const { mesh, metrics } = generateBinMesh(bin);
     const report = validateMesh(mesh);
     expect(report.isWatertight).toBe(true);
 
@@ -494,7 +488,7 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoop: true,
       floorScoopRadius: 18,
     });
-    const shallowRes = generateBinMesh(shallowNotched, 'standard');
+    const shallowRes = generateBinMesh(shallowNotched);
     const shallowRep = validateMesh(shallowRes.mesh);
     expect(shallowRep.isWatertight).toBe(true);
     expect(shallowRep.bounds.maxZ).toBeLessThanOrEqual(shallowRes.metrics.totalHeight + 0.02);
@@ -509,7 +503,7 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoop: true,
       floorScoopRadius: 18,
     });
-    const southRes = generateBinMesh(southLabelAndScoop, 'trycer');
+    const southRes = generateBinMesh(southLabelAndScoop);
     const southRep = validateMesh(southRes.mesh);
     expect(southRep.isWatertight).toBe(true);
     for (const cv of southRep.componentVolumes ?? []) {
@@ -533,7 +527,7 @@ describe('Gridfinity Geometry Engine', () => {
       floorScoop: true,
       dividersX: 2,
     });
-    const res = generateBinMesh(dirtyBin, 'trycer');
+    const res = generateBinMesh(dirtyBin);
     const rep = validateMesh(res.mesh);
     expect(rep.isWatertight).toBe(true);
     expect(rep.signedVolumeMm3).toBeGreaterThan(0);
@@ -565,7 +559,7 @@ describe('Gridfinity Geometry Engine', () => {
     ];
 
     for (const tc of cases) {
-      const res = generateBinMesh(tc.bin, 'trycer');
+      const res = generateBinMesh(tc.bin);
       const rep = validateMesh(res.mesh);
       expect(rep.isWatertight, `${tc.name} watertight`).toBe(true);
       expect(rep.openEdges, `${tc.name} openEdges`).toBe(0);

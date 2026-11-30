@@ -77,7 +77,7 @@ describe('Bambu Studio 3MF Exporter', () => {
       labelShelf: true,
       labelText: 'M3 & M4 "HEX"',
     });
-    const { mesh } = generateBinMesh(bin, 'trycer', DEFAULT_LABEL_STYLE);
+    const { mesh } = generateBinMesh(bin, DEFAULT_LABEL_STYLE);
 
     const volumes = splitBinMeshForAms(
       mesh,
@@ -143,14 +143,14 @@ describe('Bambu Studio 3MF Exporter', () => {
 
     // Recessed mode emits 1 single-color part (tactile pocket + letters, no AMS needed)
     const recessedStyle = { ...DEFAULT_LABEL_STYLE, mode: 'recessed' as const };
-    const recessedMesh = generateBinMesh(bin, 'trycer', recessedStyle).mesh;
+    const recessedMesh = generateBinMesh(bin, recessedStyle).mesh;
     const recessedExport = buildSingleBin3mf(bin, recessedMesh, BED_PRESETS.medium, recessedStyle);
     expect(recessedExport.multiColorObjectCount).toBe(0);
     expect(recessedExport.filamentColors).toEqual(['#4F6F86']);
 
     // Unlabeled bin emits 1 single-color part (no 3D glyphs)
     const unlabeledBin = { ...bin, labelText: '' };
-    const unlabeledMesh = generateBinMesh(unlabeledBin, 'trycer', DEFAULT_LABEL_STYLE).mesh;
+    const unlabeledMesh = generateBinMesh(unlabeledBin, DEFAULT_LABEL_STYLE).mesh;
     const unlabeledExport = buildSingleBin3mf(unlabeledBin, unlabeledMesh, BED_PRESETS.medium, DEFAULT_LABEL_STYLE);
     expect(unlabeledExport.multiColorObjectCount).toBe(0);
     expect(unlabeledExport.filamentColors).toEqual(['#4F6F86']);
@@ -193,7 +193,7 @@ describe('Bambu Studio 3MF Exporter', () => {
       bed,
       DEFAULT_LABEL_STYLE,
       {
-        getBinMesh: (b) => generateBinMesh(b, 'trycer', DEFAULT_LABEL_STYLE).mesh,
+        getBinMesh: (b) => generateBinMesh(b, DEFAULT_LABEL_STYLE).mesh,
         getTileMesh: (t) => generateBaseplateTileMesh(t, 'skeleton'),
         getSpacerMesh: (s) => generateSpacerStripMesh(s),
       },
@@ -247,7 +247,7 @@ describe('Bambu Studio 3MF Exporter', () => {
       bed,
       DEFAULT_LABEL_STYLE,
       {
-        getBinMesh: (b) => generateBinMesh(b, 'trycer', DEFAULT_LABEL_STYLE).mesh,
+        getBinMesh: (b) => generateBinMesh(b, DEFAULT_LABEL_STYLE).mesh,
         getTileMesh: (t) => generateBaseplateTileMesh(t, 'skeleton'),
         getSpacerMesh: (s) => generateSpacerStripMesh(s),
       },

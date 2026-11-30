@@ -3,13 +3,11 @@ import type {
   BinConfig,
   CellCoord,
   DrawerLayer,
-  HeightSystem,
   LabelStyleConfig,
   ProjectState,
 } from './types';
 
 export interface HistorySnapshot {
-  heightSystem: HeightSystem;
   drawerCols: number;
   drawerRows: number;
   drawerWidthMm: number;
@@ -34,7 +32,6 @@ export function cloneBin(bin: BinConfig): BinConfig {
 
 export function captureHistorySnapshot(state: ProjectState): HistorySnapshot {
   return {
-    heightSystem: state.heightSystem,
     drawerCols: state.drawerCols,
     drawerRows: state.drawerRows,
     drawerWidthMm: state.drawerWidthMm,
@@ -50,7 +47,6 @@ export function captureHistorySnapshot(state: ProjectState): HistorySnapshot {
 }
 
 export function applyHistorySnapshot(state: ProjectState, snap: HistorySnapshot): void {
-  state.heightSystem = snap.heightSystem;
   state.drawerCols = snap.drawerCols;
   state.drawerRows = snap.drawerRows;
   state.drawerWidthMm = snap.drawerWidthMm;

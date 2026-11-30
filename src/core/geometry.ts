@@ -3,6 +3,7 @@ import {
   GF,
   computeBinHeights,
   computeOuterFootprint,
+  resolveBinHeightU,
 } from './constants';
 import { generateLabelTextMesh, type LabelShelfDeckBounds } from './labelEngine';
 import {
@@ -18,7 +19,6 @@ import type {
   BinConfig,
   BinMetrics,
   CellCoord,
-  HeightSystem,
   LabelStyleConfig,
   NotchSides,
   TriangleMesh,
@@ -676,7 +676,6 @@ function tracePolyominoWallRuns(
  */
 export function generateBinMesh(
   bin: BinConfig,
-  heightSystem: HeightSystem,
   labelStyle?: LabelStyleConfig,
 ): { mesh: TriangleMesh; metrics: BinMetrics } {
   const customShape = isCustomShapeBin(bin);
@@ -704,7 +703,7 @@ export function generateBinMesh(
   const hasCell = (gx: number, gy: number) => cellSet.has(cellKey(gx, gy));
 
   const { outerX, outerY } = computeOuterFootprint(gridX, gridY);
-  const { bodyHeight, totalHeight } = computeBinHeights(bin, heightSystem);
+  const { bodyHeight, totalHeight } = computeBinHeights(bin);
 
   const c = GF.CLEARANCE_XY / 2; // 0.25 mm inset per exposed exterior wall
   const R_OUT = GF.OUTER_RADIUS; // 3.75 mm convex outer corner fillet
@@ -2058,7 +2057,6 @@ export function mergeMeshes(meshes: TriangleMesh[]): TriangleMesh {
  */
 export function getBinGeometryCacheKey(
   bin: BinConfig,
-  heightSystem: HeightSystem,
   labelStyle?: LabelStyleConfig,
 ): string {
   const ls = labelStyle ?? DEFAULT_LABEL_STYLE;
@@ -2077,9 +2075,7 @@ export function getBinGeometryCacheKey(
     : 'sc0';
   return [
     shapeCellsKey(bin),
-    heightSystem,
-    bin.heightPreset,
-    bin.useCustomU ? `u${Math.max(2, Math.min(12, Math.round(bin.customU)))}` : 'p',
+    `u${resolveBinHeightU(bin)}`,
     bin.stackable ? 1 : 0,
     bin.notches.north ? 1 : 0,
     bin.notches.south ? 1 : 0,

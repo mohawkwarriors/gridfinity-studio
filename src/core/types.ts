@@ -2,8 +2,6 @@ export type AppMode = 'single' | 'multi';
 
 export type WorkflowStep = 'plan' | 'configure' | 'export';
 
-export type HeightSystem = 'trycer' | 'standard';
-
 export type HeightPreset = 'full' | 'half';
 
 export type PreviewMode = 'selected' | 'drawer' | 'plates';
@@ -94,8 +92,8 @@ export interface BinConfig {
    */
   cells?: CellCoord[];
   heightPreset: HeightPreset;
-  customU: number;         // Used in standard U mode when customized (2..12)
-  useCustomU: boolean;     // In standard mode, full=6U, half=3U unless custom
+  customU: number;         // Custom Gridfinity 7mm U height (2..12)
+  useCustomU: boolean;     // When false, full=6U and half=3U; when true, uses customU
   stackable: boolean;      // Gridfinity stacking lip on top
   notches: NotchSides;     // Side finger-scoop cutouts (corners preserved)
   dividersX: number;       // 1..6 compartments along X (1 = no dividers)
@@ -124,7 +122,6 @@ export type AutofillStrategy = 'balanced' | 'large' | 'compact';
 export interface ProjectState {
   mode: AppMode;
   workflowStep: WorkflowStep;
-  heightSystem: HeightSystem;
   previewMode: PreviewMode;
   bedPresetId: BedPresetId;
   selectedPlateIndex: number;

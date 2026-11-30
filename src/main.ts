@@ -22,6 +22,7 @@ import {
   createDefaultBin,
   getBaseplateFloorZ,
   pickNextBinColor,
+  resolveBinHeightU,
 } from './core/constants';
 import {
   MAX_DRAWER_CELLS,
@@ -414,7 +415,7 @@ class GridfinityStudioApp {
   }
 
   private getBinGeometryKey(bin: BinConfig): string {
-    return getBinGeometryCacheKey(bin, this.state.heightSystem, this.state.labelStyle);
+    return getBinGeometryCacheKey(bin, this.state.labelStyle);
   }
 
   private getBinGeometry(bin: BinConfig): {
@@ -426,7 +427,7 @@ class GridfinityStudioApp {
     const key = this.getBinGeometryKey(bin);
     let cached = this.meshCache.get(key);
     if (!cached) {
-      const generated = generateBinMesh(bin, this.state.heightSystem, this.state.labelStyle);
+      const generated = generateBinMesh(bin, this.state.labelStyle);
       const { bodyMesh, labelMesh } = splitBinMeshIntoBodyAndLabel(generated.mesh);
       cached = {
         mesh: generated.mesh,
@@ -944,13 +945,8 @@ class GridfinityStudioApp {
 
     const settingsPopoverHtml = this.settingsMenuOpen
       ? `
-      <div class="export-popover settings-popover" role="dialog" aria-label="Studio settings and project files">
-        <div class="export-pop-heading">Height Standard</div>
-        <div class="pill-segmented settings-seg">
-          <button id="set-sys-trycer" type="button" class="${this.state.heightSystem === 'trycer' ? 'active' : ''}">Trycer</button>
-          <button id="set-sys-standard" type="button" class="${this.state.heightSystem === 'standard' ? 'active' : ''}">7mm U</button>
-        </div>
-        <div class="export-pop-heading" style="margin-top:4px;">Project File</div>
+      <div class="export-popover settings-popover" role="dialog" aria-label="Project file settings">
+        <div class="export-pop-heading">Project File</div>
         <div class="project-io-row" style="padding-top:0; border-top:none;">
           <button id="btn-save-json" type="button" class="quiet-outline-btn">${ICONS.save} Save</button>
           <button id="btn-load-json" type="button" class="quiet-outline-btn">${ICONS.upload} Load</button>
@@ -967,7 +963,7 @@ class GridfinityStudioApp {
       if (this.state.labelStyle.mode !== 'flush' || !target.labelShelf || target.labelText.trim().length === 0) {
         return false;
       }
-      const { bodyHeight } = computeBinHeights(target, this.state.heightSystem);
+      const { bodyHeight } = computeBinHeights(target);
       if (bodyHeight - GF.FLOOR_Z <= 12) return false;
       const seg = resolveLabelShelfSegment(target);
       if (!seg) return false;
@@ -1071,7 +1067,7 @@ class GridfinityStudioApp {
       <button id="btn-shortcuts-trigger" type="button" class="btn-icon-quiet desktop-only-btn ${this.shortcutsOpen ? 'active' : ''}" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" aria-expanded="${this.shortcutsOpen}">
         ${ICONS.keyboard}
       </button>
-      <button id="btn-settings-trigger" type="button" class="btn-icon-quiet ${this.settingsMenuOpen ? 'active' : ''}" title="Height standard & project JSON" aria-label="Settings and project files" aria-expanded="${this.settingsMenuOpen}">
+      <button id="btn-settings-trigger" type="button" class="btn-icon-quiet ${this.settingsMenuOpen ? 'active' : ''}" title="Project JSON & reset" aria-label="Project files and reset" aria-expanded="${this.settingsMenuOpen}">
         ${ICONS.more}
       </button>
       ${shortcutsPopoverHtml}
@@ -1101,20 +1097,6 @@ class GridfinityStudioApp {
     });
 
     if (this.settingsMenuOpen) {
-      mount.querySelector('#set-sys-trycer')?.addEventListener('click', () => {
-        if (this.state.heightSystem === 'trycer') return;
-        this.recordUndo('Switch to Trycer heights');
-        this.state.heightSystem = 'trycer';
-        this.saveState();
-        this.renderUI(false);
-      });
-      mount.querySelector('#set-sys-standard')?.addEventListener('click', () => {
-        if (this.state.heightSystem === 'standard') return;
-        this.recordUndo('Switch to 7mm U heights');
-        this.state.heightSystem = 'standard';
-        this.saveState();
-        this.renderUI(false);
-      });
       mount.querySelector('#btn-save-json')?.addEventListener('click', () => {
         triggerBlobDownload(JSON.stringify(this.state, null, 2), 'gridfinity_project.json', 'application/json');
         this.settingsMenuOpen = false;
@@ -1266,19 +1248,11 @@ class GridfinityStudioApp {
         : 'Exact 42 mm fit (no slack)';
 
     let heightNote = '';
-    if (fit.heightMm !== null) {
-      if (this.state.heightSystem === 'trycer') {
-        heightNote = fit.fitsTrycerFull
-          ? 'Fits Full & 2× Half stacked'
-          : fit.fitsTrycerHalf
-            ? '<span class="drawer-fit-warn">Half height only</span>'
-            : '<span class="drawer-fit-warn">Too shallow (&lt;35.4mm)</span>';
-      } else if (fit.maxStandardU !== null) {
-        heightNote =
-          fit.maxStandardU >= 2
-            ? `Max height ≤ ${fit.maxStandardU}U`
-            : '<span class="drawer-fit-warn">Too shallow (&lt;2U)</span>';
-      }
+    if (fit.heightMm !== null && fit.maxStandardU !== null) {
+      heightNote =
+        fit.maxStandardU >= 2
+          ? `Max height ≤ ${fit.maxStandardU}U`
+          : '<span class="drawer-fit-warn">Too shallow (&lt;2U)</span>';
     }
 
     card.innerHTML = `
@@ -1761,9 +1735,10 @@ class GridfinityStudioApp {
 
     const bin = this.getActiveBin();
     const { outerX, outerY } = computeOuterFootprint(bin.gridX, bin.gridY);
-    const fullH = computeBinHeights({ ...bin, heightPreset: 'full', useCustomU: false }, this.state.heightSystem);
-    const halfH = computeBinHeights({ ...bin, heightPreset: 'half', useCustomU: false }, this.state.heightSystem);
-    const activeHeights = computeBinHeights(bin, this.state.heightSystem);
+    const fullH = computeBinHeights({ ...bin, heightPreset: 'full', useCustomU: false });
+    const halfH = computeBinHeights({ ...bin, heightPreset: 'half', useCustomU: false });
+    const activeHeights = computeBinHeights(bin);
+    const activeU = resolveBinHeightU(bin);
     const customShape = isCustomShapeBin(bin);
     const cellCount = getBinCells(bin).length;
 
@@ -1950,32 +1925,26 @@ class GridfinityStudioApp {
       <div class="card-section">
         <div class="row-between">
           <span class="field-label">Height</span>
-          ${this.state.heightSystem === 'standard' ? `<span class="field-meta">7mm U</span>` : ''}
+          <span class="field-meta">7mm U</span>
         </div>
 
         <div class="height-pill-toggle">
-          <button id="btn-height-full" type="button" class="${bin.heightPreset === 'full' && !bin.useCustomU ? 'active' : ''}">
-            Full ${fullH.totalHeight.toFixed(1)}mm
+          <button id="btn-height-full" type="button" class="${activeU === GF.STANDARD_FULL_U ? 'active' : ''}">
+            6U · ${fullH.totalHeight.toFixed(1)}mm
           </button>
-          <button id="btn-height-half" type="button" class="${bin.heightPreset === 'half' && !bin.useCustomU ? 'active' : ''}">
-            Half ${halfH.totalHeight.toFixed(1)}mm
+          <button id="btn-height-half" type="button" class="${activeU === GF.STANDARD_HALF_U ? 'active' : ''}">
+            3U · ${halfH.totalHeight.toFixed(1)}mm
           </button>
         </div>
 
-        ${
-          this.state.heightSystem === 'standard'
-            ? `
-          <div class="adv-row" style="margin-top:9px;">
-            <span class="adv-row-sub">Custom U (${bin.customU * 7} mm)</span>
-            <div class="stepper compact">
-              <button id="step-u-dec" type="button" aria-label="Decrease U height" ${bin.customU <= 2 ? 'disabled' : ''}>−</button>
-              <span class="stepper-val">${bin.customU}U</span>
-              <button id="step-u-inc" type="button" aria-label="Increase U height" ${bin.customU >= 12 ? 'disabled' : ''}>+</button>
-            </div>
+        <div class="adv-row" style="margin-top:9px;">
+          <span class="adv-row-sub">Custom U (${activeHeights.totalHeight.toFixed(1)} mm)</span>
+          <div class="stepper compact">
+            <button id="step-u-dec" type="button" aria-label="Decrease U height" ${activeU <= 2 ? 'disabled' : ''}>−</button>
+            <span class="stepper-val">${activeU}U</span>
+            <button id="step-u-inc" type="button" aria-label="Increase U height" ${activeU >= 12 ? 'disabled' : ''}>+</button>
           </div>
-        `
-            : ''
-        }
+        </div>
       </div>
 
       <div class="card-section">
@@ -2244,29 +2213,49 @@ class GridfinityStudioApp {
       });
     });
 
-    // Height
+    // Height (7mm U standard)
     card.querySelector('#btn-height-full')?.addEventListener('click', () =>
       this.mutateActiveBin((b) => {
         b.heightPreset = 'full';
         b.useCustomU = false;
-      }, 'Set Full height'),
+        b.customU = GF.STANDARD_FULL_U;
+      }, 'Set 6U height'),
     );
     card.querySelector('#btn-height-half')?.addEventListener('click', () =>
       this.mutateActiveBin((b) => {
         b.heightPreset = 'half';
         b.useCustomU = false;
-      }, 'Set Half height'),
+        b.customU = GF.STANDARD_HALF_U;
+      }, 'Set 3U height'),
     );
     card.querySelector('#step-u-dec')?.addEventListener('click', () =>
       this.mutateActiveBin((b) => {
-        b.useCustomU = true;
-        b.customU = Math.max(2, b.customU - 1);
+        const nextU = Math.max(2, resolveBinHeightU(b) - 1);
+        b.customU = nextU;
+        if (nextU === GF.STANDARD_FULL_U) {
+          b.heightPreset = 'full';
+          b.useCustomU = false;
+        } else if (nextU === GF.STANDARD_HALF_U) {
+          b.heightPreset = 'half';
+          b.useCustomU = false;
+        } else {
+          b.useCustomU = true;
+        }
       }, 'Adjust height U'),
     );
     card.querySelector('#step-u-inc')?.addEventListener('click', () =>
       this.mutateActiveBin((b) => {
-        b.useCustomU = true;
-        b.customU = Math.min(12, b.customU + 1);
+        const nextU = Math.min(12, resolveBinHeightU(b) + 1);
+        b.customU = nextU;
+        if (nextU === GF.STANDARD_FULL_U) {
+          b.heightPreset = 'full';
+          b.useCustomU = false;
+        } else if (nextU === GF.STANDARD_HALF_U) {
+          b.heightPreset = 'half';
+          b.useCustomU = false;
+        } else {
+          b.useCustomU = true;
+        }
       }, 'Adjust height U'),
     );
 
@@ -2785,7 +2774,6 @@ class GridfinityStudioApp {
       this.state.bins,
       this.state.drawerCols,
       this.state.drawerRows,
-      this.state.heightSystem,
       this.state.drawerHeightMm,
       getBaseplateFloorZ(this.state.baseplate),
     );
@@ -2812,7 +2800,6 @@ class GridfinityStudioApp {
       this.state.bins,
       cols,
       rows,
-      this.state.heightSystem,
       this.state.drawerHeightMm,
       getBaseplateFloorZ(this.state.baseplate),
     ).filter((i) => i.kind === 'unsupported' || i.kind === 'uneven');
@@ -2820,7 +2807,7 @@ class GridfinityStudioApp {
     if (issues.length === 0) return;
 
     this.recordUndo('Fix Layer 2 stack support');
-    const sup = getCellSupportMap(this.state.bins, cols, rows, this.state.heightSystem);
+    const sup = getCellSupportMap(this.state.bins, cols, rows);
     const supportZMap = new Map<string, number>();
     for (const [k, info] of sup) {
       if (info.canStack) supportZMap.set(k, info.stackZ);
@@ -2840,7 +2827,7 @@ class GridfinityStudioApp {
           return b;
         }
         // Any still-unplaced L2 bin moves cleanly to Layer 1
-        const openL1 = findOpenLayerSlot(l1, cols, rows, b.gridX, b.gridY, 0, this.state.heightSystem, b.id, b.cells);
+        const openL1 = findOpenLayerSlot(l1, cols, rows, b.gridX, b.gridY, 0, b.id, b.cells);
         movedToL1++;
         return {
           ...b,
@@ -2860,7 +2847,6 @@ class GridfinityStudioApp {
           b.gridX,
           b.gridY,
           0,
-          this.state.heightSystem,
           b.id,
           b.cells,
         );
@@ -2878,7 +2864,7 @@ class GridfinityStudioApp {
     this.showToast(
       movedToL1 > 0
         ? `Moved ${movedToL1} unsupported tray${movedToL1 === 1 ? '' : 's'} to Layer 1`
-        : `Repacked ${repackedL2 || issues.length} Layer 2 tray${repackedL2 === 1 ? '' : 's'} onto Half support`,
+        : `Repacked ${repackedL2 || issues.length} Layer 2 tray${repackedL2 === 1 ? '' : 's'} onto stackable support`,
     );
   }
 
@@ -2894,7 +2880,7 @@ class GridfinityStudioApp {
     const layer2Bins = getLayerBins(this.state.bins, 1);
     const activeLayerBins = layer === 0 ? layer1Bins : layer2Bins;
 
-    const supportMap = getCellSupportMap(this.state.bins, cols, rows, this.state.heightSystem);
+    const supportMap = getCellSupportMap(this.state.bins, cols, rows);
     let stackableSupportCells = 0;
     for (const sup of supportMap.values()) {
       if (sup.canStack) stackableSupportCells++;
@@ -2913,19 +2899,9 @@ class GridfinityStudioApp {
     const unplacedActive = activeLayerBins.length - placedActive;
     const stackBannerHtml = this.renderStackIssueBanner();
     const selectedOnLayer = activeLayerBins.find((b) => b.id === this.state.selectedBinId) ?? null;
-    const isSelectedHalf = selectedOnLayer
-      ? this.state.heightSystem === 'trycer'
-        ? selectedOnLayer.heightPreset === 'half'
-        : (selectedOnLayer.useCustomU ? selectedOnLayer.customU : selectedOnLayer.heightPreset === 'half' ? 3 : 6) <= 3
-      : false;
-    const heightToggleLabel =
-      this.state.heightSystem === 'trycer'
-        ? isSelectedHalf
-          ? 'Half'
-          : 'Full'
-        : isSelectedHalf
-          ? '3U'
-          : '6U';
+    const selectedU = selectedOnLayer ? resolveBinHeightU(selectedOnLayer) : GF.STANDARD_FULL_U;
+    const isSelectedHalf = selectedOnLayer ? selectedU <= GF.STANDARD_HALF_U : false;
+    const heightToggleLabel = `${selectedU}U`;
 
     const stratLabels: Record<AutofillStrategy, string> = {
       balanced: 'Balanced',
@@ -2957,7 +2933,7 @@ class GridfinityStudioApp {
 
         ${
           layer === 1 && stackableSupportCells === 0
-            ? `<div class="inline-note">${ICONS.alert}<span>Add stackable Half-height trays on Layer 1 first to unlock Layer 2 stacking.</span></div>`
+            ? `<div class="inline-note">${ICONS.alert}<span>Add stackable trays (≤10U) on Layer 1 first to unlock Layer 2 stacking.</span></div>`
             : ''
         }
 
@@ -2966,7 +2942,7 @@ class GridfinityStudioApp {
           ${
             layer === 0
               ? 'Drag empty cells to draw · Click tray to select'
-              : 'Drag highlighted Half-tray cells to stack on Layer 2'
+              : 'Drag highlighted stackable cells to stack on Layer 2'
           }
         </p>
 
@@ -2979,7 +2955,7 @@ class GridfinityStudioApp {
               <span class="step1-quick-name">${escapeHtml(selectedOnLayer.labelText.trim() || selectedOnLayer.name)}</span>
             </div>
             <div class="step1-quick-btns">
-              <button id="btn-quick-height" type="button" class="soft-chip ${isSelectedHalf ? 'active' : ''}" title="Toggle Full / Half height (Half trays support Layer 2 stacking)">${heightToggleLabel}</button>
+              <button id="btn-quick-height" type="button" class="soft-chip ${isSelectedHalf ? 'active' : ''}" title="Toggle 6U / 3U height">${heightToggleLabel}</button>
               <button id="btn-quick-rotate" type="button" class="mini-icon-btn" title="Rotate 90° (R)" aria-label="Rotate selected tray 90 degrees">${ICONS.rotateCw}</button>
               <button id="btn-quick-dup" type="button" class="mini-icon-btn" title="Duplicate tray (D)" aria-label="Duplicate selected tray">${ICONS.copy}</button>
               <button id="btn-quick-del" type="button" class="mini-icon-btn danger" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Delete tray (Del)" aria-label="Delete selected tray">${ICONS.trash}</button>
@@ -3106,7 +3082,6 @@ class GridfinityStudioApp {
       rows,
       this.state.bins,
       this.state.selectedBinId,
-      this.state.heightSystem,
       {
         onSelectBin: (binId) => {
           this.state.selectedBinId = binId;
@@ -3119,7 +3094,7 @@ class GridfinityStudioApp {
           const color = pickNextBinColor(this.state.bins);
           const shapeLabel = describeBinShape({ gridX: w, gridY: h, cells });
 
-          // Layer 2 bins safely default to Half height in Trycer mode so stacked pair = Full height
+          // Layer 2 bins safely default to 3U so two stacked trays match a 6U bin
           const heightPreset = layer === 1 ? 'half' : cur.heightPreset;
           const useCustomU = layer === 1 ? false : cur.useCustomU;
           const customU = layer === 1 ? GF.STANDARD_HALF_U : cur.customU;
@@ -3170,12 +3145,7 @@ class GridfinityStudioApp {
           const selected = b.id === this.state.selectedBinId;
           const labelStr = b.labelText.trim() || b.name;
           const hasLabel = b.labelShelf && b.labelText.trim().length > 0;
-          const hTag =
-            this.state.heightSystem === 'trycer'
-              ? b.heightPreset === 'full'
-                ? 'Full'
-                : 'Half'
-              : `${b.useCustomU ? b.customU : b.heightPreset === 'full' ? 6 : 3}U`;
+          const hTag = `${resolveBinHeightU(b)}U`;
           return `
             <div class="bin-list-row ${selected ? 'selected' : ''}">
               <button type="button" class="bin-list-select-btn" data-select-bin-id="${escapeHtml(b.id)}">
@@ -3465,19 +3435,11 @@ class GridfinityStudioApp {
           ? `${mmToUnit(fit.slackWidthMm, unit)}${unit} W · ${mmToUnit(fit.slackDepthMm, unit)}${unit} D slack`
           : 'Exact 42 mm fit (no slack)';
       let heightNote = '';
-      if (fit.heightMm !== null) {
-        if (this.state.heightSystem === 'trycer') {
-          heightNote = fit.fitsTrycerFull
-            ? 'Fits Full & 2× Half stacked'
-            : fit.fitsTrycerHalf
-              ? '<span class="drawer-fit-warn">Half height only</span>'
-              : '<span class="drawer-fit-warn">Too shallow (&lt;35.4mm)</span>';
-        } else if (fit.maxStandardU !== null) {
-          heightNote =
-            fit.maxStandardU >= 2
-              ? `Max height ≤ ${fit.maxStandardU}U`
-              : '<span class="drawer-fit-warn">Too shallow (&lt;2U)</span>';
-        }
+      if (fit.heightMm !== null && fit.maxStandardU !== null) {
+        heightNote =
+          fit.maxStandardU >= 2
+            ? `Max height ≤ ${fit.maxStandardU}U`
+            : '<span class="drawer-fit-warn">Too shallow (&lt;2U)</span>';
       }
       fitBar.innerHTML = `
         <div class="drawer-fit-main">
@@ -3533,15 +3495,10 @@ class GridfinityStudioApp {
     const bed = BED_PRESETS[this.state.bedPresetId];
     const maxBedUnits = computeMaxBedUnits(bed);
 
-    let heightPreset = layer === 1 ? 'half' : active.heightPreset;
+    const heightPreset = layer === 1 ? 'half' : active.heightPreset;
     let useCustomU = layer === 1 ? false : active.useCustomU;
     let customU = layer === 1 ? GF.STANDARD_HALF_U : active.customU;
-    if (this.state.heightSystem === 'trycer') {
-      if (!fit.fitsTrycerFull && heightPreset === 'full') {
-        heightPreset = 'half';
-      }
-      useCustomU = false;
-    } else if (fit.maxStandardU !== null && fit.maxStandardU >= 2) {
+    if (fit.maxStandardU !== null && fit.maxStandardU >= 2) {
       const targetU = useCustomU ? customU : heightPreset === 'full' ? GF.STANDARD_FULL_U : GF.STANDARD_HALF_U;
       if (targetU > fit.maxStandardU) {
         useCustomU = true;
@@ -3555,12 +3512,12 @@ class GridfinityStudioApp {
     let supportZMap: Map<string, number> | undefined;
     if (layer === 1) {
       supportZMap = new Map<string, number>();
-      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows, this.state.heightSystem);
+      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows);
       for (const [k, info] of sup) {
         if (info.canStack) supportZMap.set(k, info.stackZ);
       }
       if (supportZMap.size === 0) {
-        this.showToast('Add stackable Half trays on Layer 1 first');
+        this.showToast('Add stackable trays on Layer 1 first');
         return;
       }
     }
@@ -3570,7 +3527,6 @@ class GridfinityStudioApp {
       replaceExisting,
       maxBedUnits,
       heightPreset,
-      heightSystem: this.state.heightSystem,
       stackable: active.stackable,
       useCustomU,
       customU,
@@ -3610,7 +3566,7 @@ class GridfinityStudioApp {
     let supportZMap: Map<string, number> | undefined;
     if (layer === 1) {
       supportZMap = new Map<string, number>();
-      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows, this.state.heightSystem);
+      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows);
       for (const [k, info] of sup) {
         if (info.canStack) supportZMap.set(k, info.stackZ);
       }
@@ -3802,7 +3758,6 @@ class GridfinityStudioApp {
         this.state.bins,
         this.state.drawerCols,
         this.state.drawerRows,
-        this.state.heightSystem,
       );
 
       if (needsSceneUpload) {
@@ -3842,7 +3797,6 @@ class GridfinityStudioApp {
             this.state.bins,
             this.state.drawerCols,
             this.state.drawerRows,
-            this.state.heightSystem,
             floorZ,
             this.state.explodeLayers,
             supportMap,
@@ -3911,7 +3865,6 @@ class GridfinityStudioApp {
                 this.state.drawerCols,
                 this.state.drawerRows,
                 candidateCells,
-                this.state.heightSystem,
                 b.id,
               ).valid;
 
@@ -3923,7 +3876,6 @@ class GridfinityStudioApp {
             nextX,
             nextY,
             layer,
-            this.state.heightSystem,
             b.id,
           );
           if (open) {
@@ -3967,7 +3919,6 @@ class GridfinityStudioApp {
               this.state.drawerCols,
               this.state.drawerRows,
               absAtSame,
-              this.state.heightSystem,
               bin.id,
             ).valid;
 
@@ -3979,7 +3930,6 @@ class GridfinityStudioApp {
           rotated.gridX,
           rotated.gridY,
           layer,
-          this.state.heightSystem,
           bin.id,
           rotated.cells,
         );
@@ -4042,7 +3992,6 @@ class GridfinityStudioApp {
               this.state.drawerCols,
               this.state.drawerRows,
               rectCells,
-              this.state.heightSystem,
               bin.id,
             ).valid;
 
@@ -4054,7 +4003,6 @@ class GridfinityStudioApp {
           bin.gridX,
           bin.gridY,
           layer,
-          this.state.heightSystem,
           bin.id,
         );
         if (!open) {
@@ -4090,7 +4038,6 @@ class GridfinityStudioApp {
       bin.gridX,
       bin.gridY,
       layer,
-      this.state.heightSystem,
       undefined,
       localCells,
     );
@@ -4131,7 +4078,7 @@ class GridfinityStudioApp {
   }
 
   private exportSingleBin(bin: BinConfig): void {
-    let filename = buildBinFilename(bin, this.state.heightSystem);
+    let filename = buildBinFilename(bin);
     const slug = slugifyLabel(bin.labelText);
     if (slug) {
       filename = filename.replace(/\.stl$/, `_${slug}.stl`);
@@ -4144,7 +4091,7 @@ class GridfinityStudioApp {
 
   private exportSingleBin3mf(bin: BinConfig): void {
     const bed = BED_PRESETS[this.state.bedPresetId];
-    let filename = buildBinFilename(bin, this.state.heightSystem).replace(/\.stl$/, '.3mf');
+    let filename = buildBinFilename(bin).replace(/\.stl$/, '.3mf');
     const slug = slugifyLabel(bin.labelText);
     if (slug) {
       filename = filename.replace(/\.3mf$/, `_${slug}.3mf`);
@@ -4207,7 +4154,7 @@ class GridfinityStudioApp {
     for (const b of this.state.bins) {
       const { mesh } = this.getBinGeometry(b);
       const stl = meshToBinaryStl(mesh, `Gridfinity ${b.gridX}x${b.gridY}`);
-      const baseName = buildBinFilename(b, this.state.heightSystem).replace(/\.stl$/, '');
+      const baseName = buildBinFilename(b).replace(/\.stl$/, '');
       const slug = slugifyLabel(b.labelText);
       const qtyTag = b.quantity > 1 ? `_x${b.quantity}` : '';
       const candidate = `${baseName}${slug ? `_${slug}` : ''}${qtyTag}`;

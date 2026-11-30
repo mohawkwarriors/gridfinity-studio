@@ -22,7 +22,6 @@ import type {
   DrawerLayer,
   DrawerUnit,
   HeightPreset,
-  HeightSystem,
   LabelSide,
   LabelStyleConfig,
   NotchSides,
@@ -279,7 +278,6 @@ export function createInitialState(): ProjectState {
   return {
     mode: 'single',
     workflowStep: 'plan',
-    heightSystem: 'trycer',
     previewMode: 'drawer',
     bedPresetId: 'medium',
     selectedPlateIndex: 0,
@@ -323,7 +321,6 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
   const mode: AppMode = obj.mode === 'multi' ? 'multi' : 'single';
   const workflowStep: WorkflowStep =
     obj.workflowStep === 'configure' || obj.workflowStep === 'export' ? obj.workflowStep : 'plan';
-  const heightSystem: HeightSystem = obj.heightSystem === 'standard' ? 'standard' : 'trycer';
   const previewMode: PreviewMode = obj.previewMode === 'plates' ? 'plates' : 'drawer';
   const bedPresetId: BedPresetId =
     typeof obj.bedPresetId === 'string' && obj.bedPresetId in BED_PRESETS
@@ -384,7 +381,6 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
   return {
     mode,
     workflowStep,
-    heightSystem,
     previewMode,
     bedPresetId,
     selectedPlateIndex: clampInt(obj.selectedPlateIndex, 0, 999, 0),

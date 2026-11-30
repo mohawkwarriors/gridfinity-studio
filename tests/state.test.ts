@@ -17,7 +17,7 @@ describe('Project State Sanitizer', () => {
 
     const fromBroken = sanitizeProjectState({
       mode: 'unknown',
-      heightSystem: 'weird',
+      heightSystem: 'trycer',
       previewMode: 'broken',
       bedPresetId: 'nonexistent',
       drawerCols: -5,
@@ -26,7 +26,7 @@ describe('Project State Sanitizer', () => {
       bins: [],
     });
     expect(fromBroken.mode).toBe('single');
-    expect(fromBroken.heightSystem).toBe('trycer');
+    expect('heightSystem' in fromBroken).toBe(false);
     expect(fromBroken.previewMode).toBe('drawer');
     expect(fromBroken.bedPresetId).toBe('medium');
     expect(fromBroken.drawerCols).toBe(1);

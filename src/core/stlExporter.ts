@@ -1,6 +1,6 @@
-import { GF, computeBinHeights } from './constants';
+import { GF, computeBinHeights, resolveBinHeightU } from './constants';
 import { clampNotchesForBin, getShapeFilenameTag, resolveLabelShelfSegment } from './shapeUtils';
-import type { BinConfig, HeightSystem, TriangleMesh } from './types';
+import type { BinConfig, TriangleMesh } from './types';
 
 /**
  * Encodes a TriangleMesh into a standard binary STL ArrayBuffer.
@@ -82,16 +82,8 @@ export function meshToBinaryStl(mesh: TriangleMesh, headerLabel = 'Gridfinity Bi
   return bytes;
 }
 
-export function buildBinFilename(bin: BinConfig, heightSystem: HeightSystem): string {
-  const clampedU = Math.max(2, Math.min(12, Math.round(bin.customU)));
-  const heightTag =
-    heightSystem === 'trycer'
-      ? bin.heightPreset
-      : bin.useCustomU
-        ? `${clampedU}U`
-        : bin.heightPreset === 'full'
-          ? '6U'
-          : '3U';
+export function buildBinFilename(bin: BinConfig): string {
+  const heightTag = `${resolveBinHeightU(bin)}U`;
 
   const effNotches = clampNotchesForBin(bin, bin.notches);
   const notchList: string[] = [];
@@ -106,7 +98,7 @@ export function buildBinFilename(bin: BinConfig, heightSystem: HeightSystem): st
   if (bin.dividersX > 1 || bin.dividersY > 1) parts.push(`div${bin.dividersX}x${bin.dividersY}`);
   if (bin.floorScoop) parts.push('scoop');
   if (bin.labelShelf) {
-    const { bodyHeight } = computeBinHeights(bin, heightSystem);
+    const { bodyHeight } = computeBinHeights(bin);
     const seg = resolveLabelShelfSegment(bin);
     const labelNotched = Boolean(seg && seg.unitLen >= 2 && effNotches[seg.wall]);
     if (bodyHeight - GF.FLOOR_Z > 12 && !labelNotched) {

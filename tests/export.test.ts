@@ -7,7 +7,7 @@ import { createZipArchive } from '../src/core/zipExporter';
 describe('STL and ZIP Exporters', () => {
   it('writes valid binary STL with exact byte length and non-ASCII header', () => {
     const bin = createDefaultBin({ gridX: 2, gridY: 2, heightPreset: 'full' });
-    const { mesh, metrics } = generateBinMesh(bin, 'trycer');
+    const { mesh, metrics } = generateBinMesh(bin);
     const stl = meshToBinaryStl(mesh, 'Gridfinity 2x2');
 
     expect(stl.byteLength).toBe(84 + metrics.triangleCount * 50);
@@ -28,7 +28,7 @@ describe('STL and ZIP Exporters', () => {
       notches: { north: true, south: true, east: false, west: false },
       floorScoop: true,
     });
-    expect(buildBinFilename(bin, 'trycer')).toBe('gridfinity_4x1_half_notchNS_scoop.stl');
+    expect(buildBinFilename(bin)).toBe('gridfinity_4x1_3U_notchNS_scoop.stl');
   });
 
   it('creates a valid ZIP archive with local headers, central directory, and EOCD signature', () => {

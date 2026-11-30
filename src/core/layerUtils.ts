@@ -1,6 +1,6 @@
-import { GF, computeBinHeights } from './constants';
+import { GF, computeBinHeights, resolveBinHeightU } from './constants';
 import { cellKey, getBinCells, getBinOccupiedDrawerCells, isBinInsideDrawer } from './shapeUtils';
-import type { BinConfig, CellCoord, DrawerLayer, HeightSystem } from './types';
+import type { BinConfig, CellCoord, DrawerLayer } from './types';
 
 export interface CellSupportInfo {
   binId: string;
@@ -26,20 +26,11 @@ export function getLayerBins(bins: BinConfig[], layer: DrawerLayer): BinConfig[]
 /**
  * Determines whether a Layer 1 bin can accept a stacked Layer 2 bin on top of it.
  * - Must have `stackable: true`.
- * - In Trycer mode, only Half-height bins accept a stacked second layer (2x Half = 1x Full).
- * - In Standard 7mm U mode, any stackable bin <= 10U can be stacked on.
+ * - Any stackable 7mm U bin <= 10U can be stacked on.
  */
-export function canBinSupportUpperLayer(bin: BinConfig, heightSystem: HeightSystem): boolean {
+export function canBinSupportUpperLayer(bin: BinConfig): boolean {
   if (!bin.stackable) return false;
-  if (heightSystem === 'trycer') {
-    return bin.heightPreset === 'half';
-  }
-  const units = bin.useCustomU
-    ? Math.max(2, Math.min(12, Math.round(bin.customU)))
-    : bin.heightPreset === 'full'
-      ? GF.STANDARD_FULL_U
-      : GF.STANDARD_HALF_U;
-  return units <= 10;
+  return resolveBinHeightU(bin) <= 10;
 }
 
 /**
@@ -49,14 +40,13 @@ export function getCellSupportMap(
   bins: BinConfig[],
   cols: number,
   rows: number,
-  heightSystem: HeightSystem,
 ): Map<string, CellSupportInfo> {
   const map = new Map<string, CellSupportInfo>();
   for (const bin of bins) {
     if ((bin.drawerLayer ?? 0) !== 0) continue;
     if (!isBinInsideDrawer(bin, cols, rows)) continue;
-    const { totalHeight } = computeBinHeights(bin, heightSystem);
-    const canStack = canBinSupportUpperLayer(bin, heightSystem);
+    const { totalHeight } = computeBinHeights(bin);
+    const canStack = canBinSupportUpperLayer(bin);
     const stackZ = Math.round((totalHeight - GF.STACK_OVERLAP) * 100) / 100;
     for (const [gx, gy] of getBinOccupiedDrawerCells(bin)) {
       map.set(cellKey(gx, gy), {
@@ -104,13 +94,12 @@ export function isLayer2CellsValid(
   cols: number,
   rows: number,
   cells: CellCoord[],
-  heightSystem: HeightSystem,
   ignoreBinId?: string,
   precomputedSupport?: Map<string, CellSupportInfo>,
 ): { valid: boolean; stackZ: number | null; reason?: 'bounds' | 'overlap' | 'unsupported' | 'uneven' } {
   if (cells.length === 0) return { valid: false, stackZ: null, reason: 'bounds' };
   const occupiedL2 = buildLayerOccupiedSet(bins, cols, rows, 1, ignoreBinId);
-  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows, heightSystem);
+  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows);
 
   let expectedZ: number | null = null;
   for (const [x, y] of cells) {
@@ -145,12 +134,11 @@ export function findOpenLayerSlot(
   w: number,
   h: number,
   layer: DrawerLayer,
-  heightSystem: HeightSystem,
   ignoreBinId?: string,
   localCells?: CellCoord[],
 ): { x: number; y: number } | null {
   const occupied = buildLayerOccupiedSet(bins, cols, rows, layer, ignoreBinId);
-  const supportMap = layer === 1 ? getCellSupportMap(bins, cols, rows, heightSystem) : null;
+  const supportMap = layer === 1 ? getCellSupportMap(bins, cols, rows) : null;
 
   const shapeCells: CellCoord[] =
     localCells && localCells.length > 0
@@ -202,7 +190,6 @@ export function computeBinDrawerZ(
   bins: BinConfig[],
   cols: number,
   rows: number,
-  heightSystem: HeightSystem,
   baseplateFloorZ: number,
   explodeLayers: boolean,
   precomputedSupport?: Map<string, CellSupportInfo>,
@@ -211,7 +198,7 @@ export function computeBinDrawerZ(
     return { z: baseplateFloorZ, supported: true, uneven: false };
   }
 
-  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows, heightSystem);
+  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows);
   const absCells = getBinOccupiedDrawerCells(bin);
   const explodeOffset = explodeLayers ? GF.EXPLODE_GAP_MM : 0;
 
@@ -233,10 +220,7 @@ export function computeBinDrawerZ(
     }
   }
 
-  const fallbackStackZ =
-    heightSystem === 'trycer'
-      ? GF.TRYCER_HALF_TOTAL - GF.STACK_OVERLAP
-      : GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP;
+  const fallbackStackZ = GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP;
 
   const baseStackZ = Number.isFinite(maxZ) ? maxZ : fallbackStackZ;
   const uneven = allSupported && Number.isFinite(minZ) && Number.isFinite(maxZ) && Math.abs(maxZ - minZ) > 0.05;
@@ -255,23 +239,19 @@ export function computeStackValidationIssues(
   bins: BinConfig[],
   cols: number,
   rows: number,
-  heightSystem: HeightSystem,
   drawerHeightMm: number | null,
   baseplateFloorZ: number,
 ): StackValidationIssue[] {
   const issues: StackValidationIssue[] = [];
-  const supportMap = getCellSupportMap(bins, cols, rows, heightSystem);
-  const supportHint =
-    heightSystem === 'trycer'
-      ? 'stackable half-height trays underneath'
-      : 'stackable bottom-layer trays (<=10U) underneath';
+  const supportMap = getCellSupportMap(bins, cols, rows);
+  const supportHint = 'stackable bottom-layer trays (≤10U) underneath';
 
   for (const bin of bins) {
     if (!isBinInsideDrawer(bin, cols, rows)) continue;
-    const { totalHeight } = computeBinHeights(bin, heightSystem);
+    const { totalHeight } = computeBinHeights(bin);
 
     if ((bin.drawerLayer ?? 0) === 1) {
-      const seated = computeBinDrawerZ(bin, bins, cols, rows, heightSystem, baseplateFloorZ, false, supportMap);
+      const seated = computeBinDrawerZ(bin, bins, cols, rows, baseplateFloorZ, false, supportMap);
       if (!seated.supported) {
         issues.push({
           binId: bin.id,

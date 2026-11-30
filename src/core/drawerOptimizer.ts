@@ -16,7 +16,6 @@ import type {
   DrawerLayer,
   DrawerUnit,
   HeightPreset,
-  HeightSystem,
   NotchSides,
 } from './types';
 
@@ -34,8 +33,8 @@ export interface DrawerFitInfo {
   slackWidthMm: number;
   slackDepthMm: number;
   tooSmall: boolean;
-  fitsTrycerFull: boolean;
-  fitsTrycerHalf: boolean;
+  fitsFull: boolean;
+  fitsHalf: boolean;
   maxStandardU: number | null;
   recommendedPreset: HeightPreset;
 }
@@ -53,7 +52,6 @@ export interface AutofillOptions {
   replaceExisting: boolean;
   maxBedUnits: number;
   heightPreset: HeightPreset;
-  heightSystem: HeightSystem;
   stackable: boolean;
   useCustomU?: boolean;
   customU?: number;
@@ -107,16 +105,14 @@ export function computeDrawerFit(
   const slackWidthMm = Math.max(0, Math.round((safeW - gridWidthMm) * 10) / 10);
   const slackDepthMm = Math.max(0, Math.round((safeD - gridDepthMm) * 10) / 10);
 
-  const fullNeeded = (stackable ? GF.TRYCER_FULL_TOTAL : GF.TRYCER_FULL_TOTAL - GF.LIP_HEIGHT) + baseplateFloorZ;
-  const halfNeeded = (stackable ? GF.TRYCER_HALF_TOTAL : GF.TRYCER_HALF_TOTAL - GF.LIP_HEIGHT) + baseplateFloorZ;
-  const fitsTrycerFull = safeH === null || safeH + 1e-4 >= fullNeeded;
-  const fitsTrycerHalf = safeH === null || safeH + 1e-4 >= halfNeeded;
-
   let maxStandardU: number | null = null;
   if (safeH !== null) {
     const lip = stackable ? GF.LIP_HEIGHT : 0;
     maxStandardU = Math.max(0, Math.floor((safeH - baseplateFloorZ - lip + 1e-4) / GF.UNIT_Z));
   }
+
+  const fitsFull = maxStandardU === null || maxStandardU >= GF.STANDARD_FULL_U;
+  const fitsHalf = maxStandardU === null || maxStandardU >= GF.STANDARD_HALF_U;
 
   return {
     widthMm: safeW,
@@ -129,10 +125,10 @@ export function computeDrawerFit(
     slackWidthMm,
     slackDepthMm,
     tooSmall,
-    fitsTrycerFull,
-    fitsTrycerHalf,
+    fitsFull,
+    fitsHalf,
     maxStandardU,
-    recommendedPreset: fitsTrycerFull ? 'full' : 'half',
+    recommendedPreset: fitsFull ? 'full' : 'half',
   };
 }
 

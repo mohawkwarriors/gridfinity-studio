@@ -3,7 +3,6 @@ import type {
   BedPreset,
   BedPresetId,
   BinConfig,
-  HeightSystem,
   LabelStyleConfig,
 } from './types';
 
@@ -60,8 +59,7 @@ export const GF = {
   /**
    * Stacking lip profile above body rim (z_body to z_body + 4.4 mm).
    * Designed for >= 0.25 mm/side radial clearance across the foot engagement zone
-   * while preserving a 0.40 mm printable top flat and exact 4.3 mm stack overlap
-   * so 2x Trycer half-height (35.4 + 35.4 - 4.3 = 66.5 mm) equals 1x full-height.
+   * while preserving a 0.40 mm printable top flat and 4.3 mm stack overlap.
    */
   LIP_HEIGHT: 4.4,
   STACK_OVERLAP: 4.3,
@@ -76,11 +74,7 @@ export const GF = {
   WALL_THICKNESS: 1.6,
   FLOOR_Z: 7.0, // 2.25 mm solid floor above the 4.75 mm foot bridge
 
-  /** Trycer Full & Half Height system (MakerWorld #1259420) */
-  TRYCER_FULL_TOTAL: 66.5, // body 62.1 + 4.4 lip = 66.5 mm
-  TRYCER_HALF_TOTAL: 35.4, // body 31.0 + 4.4 lip = 35.4 mm
-
-  /** Standard Gridfinity U presets */
+  /** Standard Gridfinity 7mm U presets */
   STANDARD_FULL_U: 6, // 42.0 mm body (+ 4.4 mm lip = 46.4 mm)
   STANDARD_HALF_U: 3, // 21.0 mm body (+ 4.4 mm lip = 25.4 mm)
 
@@ -184,23 +178,20 @@ export function getBaseplateTotalHeight(_style: BaseplateConfig['style'] = 'skel
   return GF.BASEPLATE_HEIGHT;
 }
 
+export function resolveBinHeightU(
+  bin: Pick<BinConfig, 'heightPreset' | 'useCustomU' | 'customU'>,
+): number {
+  if (bin.useCustomU) {
+    return Math.max(2, Math.min(12, Math.round(bin.customU)));
+  }
+  return bin.heightPreset === 'full' ? GF.STANDARD_FULL_U : GF.STANDARD_HALF_U;
+}
+
 export function computeBinHeights(
   bin: Pick<BinConfig, 'heightPreset' | 'useCustomU' | 'customU' | 'stackable'>,
-  heightSystem: HeightSystem,
 ): { bodyHeight: number; totalHeight: number } {
-  let bodyHeight: number;
-  if (heightSystem === 'trycer') {
-    const stackableTotal =
-      bin.heightPreset === 'full' ? GF.TRYCER_FULL_TOTAL : GF.TRYCER_HALF_TOTAL;
-    bodyHeight = stackableTotal - GF.LIP_HEIGHT;
-  } else {
-    const units = bin.useCustomU
-      ? Math.max(2, Math.min(12, Math.round(bin.customU)))
-      : bin.heightPreset === 'full'
-        ? GF.STANDARD_FULL_U
-        : GF.STANDARD_HALF_U;
-    bodyHeight = units * GF.UNIT_Z;
-  }
+  const units = resolveBinHeightU(bin);
+  const bodyHeight = units * GF.UNIT_Z;
   const totalHeight = bin.stackable ? bodyHeight + GF.LIP_HEIGHT : bodyHeight;
   return {
     bodyHeight: Math.round(bodyHeight * 100) / 100,

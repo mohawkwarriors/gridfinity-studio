@@ -12,24 +12,25 @@ import { packBinsOntoPlates } from '../src/core/platePacker';
 
 describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
   it('computes exact Gridfinity grid counts, slack, and height clearances from mm and inches', () => {
-    const fitMm = computeDrawerFit(400, 300, 50, true);
+    const fitMm = computeDrawerFit(400, 300, 40, true);
     expect(fitMm.cols).toBe(9);
     expect(fitMm.rows).toBe(7);
     expect(fitMm.gridWidthMm).toBe(378);
     expect(fitMm.gridDepthMm).toBe(294);
     expect(fitMm.slackWidthMm).toBeCloseTo(22, 1);
     expect(fitMm.slackDepthMm).toBeCloseTo(6, 1);
-    expect(fitMm.fitsTrycerFull).toBe(false);
-    expect(fitMm.fitsTrycerHalf).toBe(true);
+    expect(fitMm.fitsFull).toBe(false); // 6U needs 46.4 mm
+    expect(fitMm.fitsHalf).toBe(true);  // 3U needs 25.4 mm
     expect(fitMm.recommendedPreset).toBe('half');
-    expect(fitMm.maxStandardU).toBe(6); // (50 - 4.4) / 7 = 6.51 -> 6U
+    expect(fitMm.maxStandardU).toBe(5); // (40 - 4.4) / 7 = 5.08 -> 5U
 
     const wInMm = unitToMm(16, 'in');
     const dInMm = unitToMm(12, 'in');
-    const fitIn = computeDrawerFit(wInMm, dInMm, 70, true);
+    const fitIn = computeDrawerFit(wInMm, dInMm, 50, true);
     expect(fitIn.cols).toBe(9);
     expect(fitIn.rows).toBe(7);
-    expect(fitIn.fitsTrycerFull).toBe(true);
+    expect(fitIn.fitsFull).toBe(true); // (50 - 4.4) / 7 = 6.51 -> 6U
+    expect(fitIn.maxStandardU).toBe(6);
     expect(mmToUnit(254, 'in')).toBeCloseTo(10, 2);
   });
 
@@ -45,7 +46,6 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
       replaceExisting: true,
       maxBedUnits: computeMaxBedUnits(BED_PRESETS.small),
       heightPreset: 'half',
-      heightSystem: 'trycer',
       stackable: true,
     });
     expect(res.filledCells).toBe(88);
@@ -63,7 +63,6 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
         replaceExisting: true,
         maxBedUnits: 5,
         heightPreset: 'full',
-        heightSystem: 'trycer',
         stackable: true,
       });
 
@@ -95,7 +94,6 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
       replaceExisting: true,
       maxBedUnits: 5,
       heightPreset: 'full',
-      heightSystem: 'trycer',
       stackable: true,
     });
     const compactRes = autofillDrawerGrid([], 8, 6, {
@@ -103,7 +101,6 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
       replaceExisting: true,
       maxBedUnits: 5,
       heightPreset: 'full',
-      heightSystem: 'trycer',
       stackable: true,
     });
     expect(largeRes.bins.length).toBeLessThan(compactRes.bins.length);
@@ -118,7 +115,6 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
       replaceExisting: false,
       maxBedUnits: 5,
       heightPreset: 'half',
-      heightSystem: 'trycer',
       stackable: true,
     });
 
@@ -186,7 +182,7 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
     for (let y = 0; y < 2; y++) {
       for (let x = 0; x < 4; x++) {
         if (x === 0 && y === 0) continue;
-        supportZMap.set(`${x},${y}`, 31.1);
+        supportZMap.set(`${x},${y}`, 21.1);
       }
     }
     const existingL2 = [
@@ -206,7 +202,6 @@ describe('Drawer Dimensions, Autofill & Layout Optimizer', () => {
       replaceExisting: false,
       maxBedUnits: 4,
       heightPreset: 'half',
-      heightSystem: 'trycer',
       stackable: true,
       targetLayer: 1,
       supportZMap,
