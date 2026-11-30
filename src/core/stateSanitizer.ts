@@ -228,53 +228,6 @@ function sanitizeBin(
 }
 
 export function createInitialState(): ProjectState {
-  const starterBins: BinConfig[] = [
-    createDefaultBin({
-      id: 'bin-starter-1',
-      name: '2×2 Full Storage',
-      gridX: 2,
-      gridY: 2,
-      heightPreset: 'full',
-      stackable: true,
-      notches: { north: false, south: false, east: false, west: false },
-      color: FILAMENT_COLORS[0],
-      drawerX: 0,
-      drawerY: 0,
-      drawerLayer: 0,
-    }),
-    createDefaultBin({
-      id: 'bin-starter-2',
-      name: '4×1 Pencil Box',
-      gridX: 4,
-      gridY: 1,
-      heightPreset: 'half',
-      stackable: true,
-      notches: { north: false, south: false, east: false, west: false },
-      labelShelf: false,
-      color: FILAMENT_COLORS[1],
-      drawerX: 2,
-      drawerY: 0,
-      drawerLayer: 0,
-    }),
-    createDefaultBin({
-      id: 'bin-starter-3',
-      name: '2×2 Half Parts',
-      gridX: 2,
-      gridY: 2,
-      heightPreset: 'half',
-      stackable: true,
-      notches: { north: false, south: false, east: false, west: false },
-      labelShelf: false,
-      dividersX: 2,
-      dividersY: 1,
-      floorScoop: true,
-      color: FILAMENT_COLORS[2],
-      drawerX: 2,
-      drawerY: 1,
-      drawerLayer: 0,
-    }),
-  ];
-
   return {
     mode: 'single',
     workflowStep: 'plan',
@@ -292,7 +245,7 @@ export function createInitialState(): ProjectState {
     explodeLayers: false,
     baseplate: { ...DEFAULT_BASEPLATE_CONFIG },
     labelStyle: { ...DEFAULT_LABEL_STYLE },
-    selectedBinId: starterBins[0].id,
+    selectedBinId: '',
     singleBin: createDefaultBin({
       id: 'single-main',
       name: '2×2 Bin',
@@ -303,7 +256,7 @@ export function createInitialState(): ProjectState {
       notches: { north: false, south: false, east: false, west: false },
       color: FILAMENT_COLORS[0],
     }),
-    bins: starterBins,
+    bins: [],
     showWireframe: false,
     showStackedPreview: false,
   };
@@ -369,12 +322,12 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
             drawerBounds,
           );
         })
-      : fallback.bins;
+      : [];
 
   const selectedBinId =
     typeof obj.selectedBinId === 'string' && bins.some((b) => b.id === obj.selectedBinId)
       ? obj.selectedBinId
-      : bins[0].id;
+      : (bins[0]?.id ?? '');
 
   const cleanSingleBin = sanitizeBin(obj.singleBin, fallback.singleBin);
 

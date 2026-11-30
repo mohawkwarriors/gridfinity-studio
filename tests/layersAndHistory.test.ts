@@ -9,6 +9,7 @@ import {
 import {
   computeBinDrawerZ,
   computeStackValidationIssues,
+  createDrawerBinFromSingle,
   getCellSupportMap,
   isLayer2CellsValid,
 } from '../src/core/layerUtils';
@@ -157,12 +158,15 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
 
   it('supports multi-step Undo/Redo with text-typing coalescing', () => {
     const state = createInitialState();
+    const b1 = createDefaultBin({ id: 'bin-test-1', drawerX: 0, drawerY: 0 });
+    state.bins = [b1];
+    state.selectedBinId = b1.id;
     const history = new HistoryManager<ReturnType<typeof captureHistorySnapshot>>(50);
 
     // 1. Coalesced typing burst ("M" -> "M3" -> "M3 ") collapses to 1 undo entry
-    history.record(captureHistorySnapshot(state), 'Edit label', 'label:bin-starter-1');
+    history.record(captureHistorySnapshot(state), 'Edit label', 'label:bin-test-1');
     state.bins[0].labelText = 'M';
-    history.record(captureHistorySnapshot(state), 'Edit label', 'label:bin-starter-1');
+    history.record(captureHistorySnapshot(state), 'Edit label', 'label:bin-test-1');
     state.bins[0].labelText = 'M3';
     expect(history.undoCount).toBe(1);
 
@@ -191,5 +195,85 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
     const r2 = history.redo(captureHistorySnapshot(state));
     applyHistorySnapshot(state, r2!.snapshot);
     expect(state.baseplate.enabled).toBe(true);
+  });
+
+  it('sends a configured Single-Bin design into Multi-Bin drawer with full fidelity and auto-expands if oversized', () => {
+    const customSingle = createDefaultBin({
+      id: 'single-main',
+      gridX: 3,
+      gridY: 2,
+      cells: [[0, 0], [1, 0], [2, 0], [0, 1]],
+      useCustomU: true,
+      customU: 5,
+      stackable: false,
+      notches: { north: false, south: true, east: false, west: false },
+      dividersX: 2,
+      dividersY: 1,
+      floorScoop: true,
+      floorScoopSides: { north: false, south: true, east: false, west: false },
+      floorScoopFull: false,
+      floorScoopRadius: 14,
+      labelShelf: true,
+      labelSide: 'east',
+      labelText: 'M3 HEX',
+      color: '#d8744e',
+    });
+
+    const existing = [
+      createDefaultBin({
+        id: 'existing-1',
+        gridX: 2,
+        gridY: 2,
+        drawerX: 0,
+        drawerY: 0,
+        color: '#d8744e',
+      }),
+    ];
+
+    const res = createDrawerBinFromSingle(customSingle, existing, 6, 4, 6 * GF.PITCH, 4 * GF.PITCH);
+    expect(res.placed).toBe(true);
+    expect(res.expandedDrawer).toBe(false);
+    expect(res.bin.id).not.toBe(customSingle.id);
+    expect(res.bin.drawerLayer).toBe(0);
+    expect(res.bin.drawerX).not.toBeNull();
+    expect(res.bin.drawerY).not.toBeNull();
+    expect(res.bin.cells).toEqual(customSingle.cells);
+    expect(res.bin.cells).not.toBe(customSingle.cells);
+    expect(res.bin.useCustomU).toBe(true);
+    expect(res.bin.customU).toBe(5);
+    expect(res.bin.stackable).toBe(false);
+    expect(res.bin.dividersX).toBe(2);
+    expect(res.bin.floorScoop).toBe(true);
+    expect(res.bin.floorScoopFull).toBe(false);
+    expect(res.bin.floorScoopRadius).toBe(14);
+    expect(res.bin.labelShelf).toBe(true);
+    expect(res.bin.labelSide).toBe('east');
+    expect(res.bin.labelText).toBe('M3 HEX');
+    expect(res.bin.name).toBe('M3 HEX');
+    // Color cycles away from colliding last existing bin color
+    expect(res.bin.color).not.toBe('#d8744e');
+
+    // Oversized single bin auto-expands the drawer to fit
+    const wideSingle = createDefaultBin({ id: 'single-wide', gridX: 7, gridY: 2 });
+    const expanded = createDrawerBinFromSingle(wideSingle, existing, 5, 4, 5 * GF.PITCH, 4 * GF.PITCH);
+    expect(expanded.expandedDrawer).toBe(true);
+    expect(expanded.nextCols).toBe(7);
+    expect(expanded.nextRows).toBe(4);
+    expect(expanded.nextWidthMm).toBeCloseTo(7 * GF.PITCH, 2);
+    expect(expanded.placed).toBe(true);
+
+    // Full drawer leaves new bin cleanly unplaced (drawerX/Y = null)
+    const fullDrawerBin = createDefaultBin({ id: 'full-cover', gridX: 2, gridY: 2, drawerX: 0, drawerY: 0 });
+    const unplaced = createDrawerBinFromSingle(
+      createDefaultBin({ gridX: 2, gridY: 2 }),
+      [fullDrawerBin],
+      2,
+      2,
+      2 * GF.PITCH,
+      2 * GF.PITCH,
+    );
+    expect(unplaced.placed).toBe(false);
+    expect(unplaced.bin.drawerX).toBeNull();
+    expect(unplaced.bin.drawerY).toBeNull();
   });
 });

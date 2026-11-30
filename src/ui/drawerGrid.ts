@@ -17,6 +17,7 @@ import type { BinConfig, CellCoord, DrawerLayer } from '../core/types';
 
 export interface DrawerGridCallbacks {
   onSelectBin: (binId: string) => void;
+  onEditBin?: (binId: string) => void;
   onCreateShapeAt: (
     x: number,
     y: number,
@@ -505,6 +506,10 @@ export function renderDrawerGrid(
         e.stopPropagation();
         callbacks.onSelectBin(bin.id);
       });
+      item.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        callbacks.onEditBin?.(bin.id);
+      });
 
       board.appendChild(item);
     } else {
@@ -552,6 +557,10 @@ export function renderDrawerGrid(
         piece.addEventListener('click', (e) => {
           e.stopPropagation();
           callbacks.onSelectBin(bin.id);
+        });
+        piece.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          callbacks.onEditBin?.(bin.id);
         });
         piece.addEventListener('pointerenter', () => {
           for (const b of groupButtons) b.classList.add('hovered');

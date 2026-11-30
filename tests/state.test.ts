@@ -7,13 +7,10 @@ describe('Project State Sanitizer', () => {
     const fromNull = sanitizeProjectState(null);
     expect(fromNull.mode).toBe('single');
     expect(fromNull.bedPresetId).toBe('medium');
-    expect(fromNull.bins.length).toBeGreaterThan(0);
+    expect(fromNull.bins).toEqual([]);
+    expect(fromNull.selectedBinId).toBe('');
     expect(fromNull.singleBin.labelShelf).toBe(false);
     expect(fromNull.singleBin.notches).toEqual({ north: false, south: false, east: false, west: false });
-    for (const b of fromNull.bins) {
-      expect(b.labelShelf).toBe(false);
-      expect(b.notches).toEqual({ north: false, south: false, east: false, west: false });
-    }
 
     const fromBroken = sanitizeProjectState({
       mode: 'unknown',
@@ -34,7 +31,8 @@ describe('Project State Sanitizer', () => {
     expect(fromBroken.drawerUnit).toBe('mm');
     expect(fromBroken.autofillStrategy).toBe('balanced');
     expect(fromBroken.selectedPlateIndex).toBe(0);
-    expect(fromBroken.bins.length).toBeGreaterThan(0);
+    expect(fromBroken.bins).toEqual([]);
+    expect(fromBroken.selectedBinId).toBe('');
   });
 
   it('clamps out-of-range bin fields, deduplicates IDs, and migrates legacy terracotta swatch', () => {

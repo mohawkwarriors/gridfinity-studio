@@ -1,5 +1,18 @@
-import { GF, computeBinHeights, resolveBinHeightU } from './constants';
-import { cellKey, getBinCells, getBinOccupiedDrawerCells, isBinInsideDrawer } from './shapeUtils';
+import {
+  GF,
+  computeBinHeights,
+  createDefaultBin,
+  pickNextBinColor,
+  resolveBinHeightU,
+} from './constants';
+import {
+  cellKey,
+  describeBinShape,
+  getBinCells,
+  getBinOccupiedDrawerCells,
+  isBinInsideDrawer,
+  isCustomShapeBin,
+} from './shapeUtils';
 import type { BinConfig, CellCoord, DrawerLayer } from './types';
 
 export interface CellSupportInfo {
@@ -288,4 +301,83 @@ export function computeStackValidationIssues(
  */
 export function getBinCellsAt(bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells'>, x: number, y: number): CellCoord[] {
   return getBinCells(bin).map(([cx, cy]): CellCoord => [x + cx, y + cy]);
+}
+
+export interface SendSingleBinResult {
+  bin: BinConfig;
+  nextCols: number;
+  nextRows: number;
+  nextWidthMm: number;
+  nextDepthMm: number;
+  placed: boolean;
+  expandedDrawer: boolean;
+}
+
+/**
+ * Clones a Single-Bin design into a Multi-Bin drawer tray on Layer 1, preserving
+ * every geometric and ergonomic setting, expanding the drawer if needed to fit the
+ * bin's footprint, and placing it into the first open slot.
+ */
+export function createDrawerBinFromSingle(
+  singleBin: BinConfig,
+  existingBins: BinConfig[],
+  drawerCols: number,
+  drawerRows: number,
+  drawerWidthMm: number,
+  drawerDepthMm: number,
+  maxDrawerCells = 20,
+): SendSingleBinResult {
+  const nextCols = Math.min(maxDrawerCells, Math.max(drawerCols, singleBin.gridX));
+  const nextRows = Math.min(maxDrawerCells, Math.max(drawerRows, singleBin.gridY));
+  const expandedDrawer = nextCols > drawerCols || nextRows > drawerRows;
+  const nextWidthMm = nextCols > drawerCols ? Math.max(drawerWidthMm, nextCols * GF.PITCH) : drawerWidthMm;
+  const nextDepthMm = nextRows > drawerRows ? Math.max(drawerDepthMm, nextRows * GF.PITCH) : drawerDepthMm;
+
+  const localCells = isCustomShapeBin(singleBin) ? getBinCells(singleBin) : undefined;
+  const slot = findOpenLayerSlot(
+    existingBins,
+    nextCols,
+    nextRows,
+    singleBin.gridX,
+    singleBin.gridY,
+    0,
+    undefined,
+    localCells,
+  );
+
+  const lastExistingColor = (existingBins[existingBins.length - 1]?.color ?? '').toLowerCase();
+  const color =
+    existingBins.length > 0 && singleBin.color.toLowerCase() === lastExistingColor
+      ? pickNextBinColor(existingBins)
+      : singleBin.color;
+
+  const trimmedLabel = singleBin.labelText.trim();
+  const shapeName = `${describeBinShape(singleBin)} Tray`;
+  const scoopSides = singleBin.floorScoopSides
+    ? { ...singleBin.floorScoopSides }
+    : { north: false, south: Boolean(singleBin.floorScoop), east: false, west: false };
+
+  const bin = createDefaultBin({
+    ...singleBin,
+    id: `bin-${Math.random().toString(36).slice(2, 8)}`,
+    name: trimmedLabel || shapeName,
+    cells: singleBin.cells ? singleBin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
+    notches: { ...singleBin.notches },
+    floorScoopSides: scoopSides,
+    quantity: 1,
+    color,
+    drawerX: slot ? slot.x : null,
+    drawerY: slot ? slot.y : null,
+    drawerLayer: 0,
+  });
+
+  return {
+    bin,
+    nextCols,
+    nextRows,
+    nextWidthMm,
+    nextDepthMm,
+    placed: slot !== null,
+    expandedDrawer,
+  };
 }
