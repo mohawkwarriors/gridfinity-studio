@@ -3362,7 +3362,11 @@ class GridfinityStudioApp {
           <span class="field-label">Individual Exports</span>
           <span class="field-meta">${totalIndividual} files</span>
         </div>
-        <p class="muted-helper" style="margin-top:4px;">Download every tray, baseplate tile, or spacer individually for full slicer control.</p>
+        <p class="muted-helper" style="margin-top:4px;">${
+          this.state.baseplate.enabled
+            ? 'Download every tray, baseplate tile, or spacer individually for full slicer control.'
+            : 'Download every tray individually for full slicer control.'
+        }</p>
 
         <div class="step-cta-stack" style="margin-top:8px;">
           <button id="btn-ind-export-zip" type="button" class="quiet-outline-btn full-w" ${totalIndividual === 0 ? 'disabled' : ''}>
@@ -3943,6 +3947,7 @@ class GridfinityStudioApp {
             depthMm: this.state.drawerDepthMm,
             align: bp.enabled && bp.includeSpacers ? bp.spacerAlignment : 'centered',
           },
+          showInnerBorder: bp.enabled,
           centerOrigin: false,
         };
       }
