@@ -280,6 +280,30 @@ class GridfinityStudioApp {
   private resetSingleBin(): void {
     this.clearLabelDebounce();
     this.recordUndo('Reset bin');
+    if (this.state.mode === 'multi') {
+      const target = this.getActiveBin();
+      const defaults = createInitialState().singleBin;
+      target.heightPreset = defaults.heightPreset;
+      target.customU = defaults.customU;
+      target.useCustomU = defaults.useCustomU;
+      target.stackable = defaults.stackable;
+      target.notches = { ...defaults.notches };
+      target.dividersX = defaults.dividersX;
+      target.dividersY = defaults.dividersY;
+      target.floorScoop = defaults.floorScoop;
+      target.floorScoopSides = { ...defaults.floorScoopSides };
+      target.floorScoopFull = defaults.floorScoopFull;
+      target.floorScoopRadius = defaults.floorScoopRadius;
+      target.labelShelf = defaults.labelShelf;
+      target.labelSide = defaults.labelSide;
+      target.labelSegmentKey = undefined;
+      target.labelText = defaults.labelText;
+      this.packCacheKey = '';
+      this.saveState();
+      this.renderUI(false);
+      this.showToast('Reset tray options to defaults · Ctrl+Z to undo');
+      return;
+    }
     this.state.singleBin = createInitialState().singleBin;
     this.saveState();
     this.renderUI(true);
@@ -1789,31 +1813,16 @@ class GridfinityStudioApp {
     const scoopMapHtml = scoopOn
       ? this.buildScoopShapeMapHtml(bin, effectiveScoops, allScoopOn)
       : '';
-    const activeIdx = this.state.bins.findIndex((b) => b.id === bin.id);
-    const isLayer2 = this.state.mode === 'multi' && bin.drawerLayer === 1;
     const scoopSpanText = bin.floorScoopFull ? 'Wall-to-Wall' : 'Tapered';
 
     card.innerHTML = `
       <div class="card-section">
         <div class="row-between">
           <div>
-            <span class="field-label">${this.state.mode === 'multi' ? `Tray ${activeIdx + 1}/${this.state.bins.length}` : 'Size'}</span>
+            <span class="field-label">Size</span>
             <span class="field-meta" style="margin-left:5px;">${outerX.toFixed(0)}×${outerY.toFixed(0)}mm</span>
-            ${isLayer2 ? `<span class="layer-pill-tag">L2</span>` : ''}
           </div>
-          ${
-            this.state.mode === 'multi'
-              ? `
-            <div class="header-icon-actions">
-              <button id="btn-prev-bin" type="button" class="mini-icon-btn" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Previous tray" aria-label="Previous tray">${ICONS.arrowLeft}</button>
-              <button id="btn-next-bin" type="button" class="mini-icon-btn" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Next tray" aria-label="Next tray">${ICONS.arrowRight}</button>
-              <button id="btn-rotate-shape" type="button" class="mini-icon-btn" title="Rotate 90° (R)" aria-label="Rotate tray 90 degrees">${ICONS.rotateCw}</button>
-              <button id="btn-dup-selected" type="button" class="mini-icon-btn" title="Duplicate tray (D)" aria-label="Duplicate tray">${ICONS.copy}</button>
-              <button id="btn-del-selected" type="button" class="mini-icon-btn danger" ${this.state.bins.length === 0 ? 'disabled' : ''} title="Delete tray (Del)" aria-label="Delete tray">${ICONS.trash}</button>
-            </div>
-          `
-              : `<button id="btn-reset-single" type="button" class="quiet-link-btn" title="Reset bin to defaults">Reset</button>`
-          }
+          <button id="btn-reset-single" type="button" class="quiet-link-btn" title="Reset bin to defaults">Reset</button>
         </div>
 
         ${
@@ -1912,11 +1921,6 @@ class GridfinityStudioApp {
               )
               .join('')}
           </div>
-          ${
-            this.state.mode === 'multi'
-              ? `<div class="label-mode-scope-hint">Applies to all trays in project</div>`
-              : ''
-          }
           ${
             labelHeightSuppressed
               ? `<div class="inline-note" style="margin-top:6px;">${ICONS.alert}<span>Bin is too shallow (2U) for a label shelf — use 3U+ height.</span></div>`
@@ -2052,21 +2056,6 @@ class GridfinityStudioApp {
                 </div>
               </div>
             </div>
-
-            ${
-              this.state.mode === 'multi'
-                ? `
-              <div class="adv-row">
-                <span class="adv-row-label">Print Copies</span>
-                <div class="stepper compact">
-                  <button id="step-qty-dec" type="button" aria-label="Decrease print copies" ${bin.quantity <= 1 ? 'disabled' : ''}>−</button>
-                  <span class="stepper-val">${bin.quantity}</span>
-                  <button id="step-qty-inc" type="button" aria-label="Increase print copies" ${bin.quantity >= 20 ? 'disabled' : ''}>+</button>
-                </div>
-              </div>
-            `
-                : ''
-            }
           </div>
         `
             : ''
@@ -2074,20 +2063,14 @@ class GridfinityStudioApp {
       </div>
     `;
 
-    // Prev / Next bin cycling in Multi-Bin mode & Reset in Single-Bin mode
     card.querySelector('#btn-reset-single')?.addEventListener('click', () => this.resetSingleBin());
-    card.querySelector('#btn-prev-bin')?.addEventListener('click', () => this.cycleSelectedBin(-1));
-    card.querySelector('#btn-next-bin')?.addEventListener('click', () => this.cycleSelectedBin(1));
 
-    // Bind Size steppers & tray actions
+    // Bind Size steppers
     card.querySelector('#step-gx-dec')?.addEventListener('click', () => this.resizeActiveBin(-1, 0));
     card.querySelector('#step-gx-inc')?.addEventListener('click', () => this.resizeActiveBin(1, 0));
     card.querySelector('#step-gy-dec')?.addEventListener('click', () => this.resizeActiveBin(0, -1));
     card.querySelector('#step-gy-inc')?.addEventListener('click', () => this.resizeActiveBin(0, 1));
-    card.querySelector('#btn-rotate-shape')?.addEventListener('click', () => this.rotateActiveBinCW());
     card.querySelector('#btn-fill-rect')?.addEventListener('click', () => this.convertActiveBinToRect());
-    card.querySelector('#btn-dup-selected')?.addEventListener('click', () => this.duplicateBin(bin));
-    card.querySelector('#btn-del-selected')?.addEventListener('click', () => this.deleteBin(bin.id));
 
     // Label Shelf toggle (promoted into Bin Label header; preserves labelText when toggled off)
     card.querySelector<HTMLInputElement>('#toggle-label')?.addEventListener('change', (e) => {
@@ -2153,10 +2136,6 @@ class GridfinityStudioApp {
         if (el.dataset.listLabel !== target.id) return;
         el.textContent = nextVal || target.name;
       });
-      const quickLabelInput = this.root.querySelector<HTMLInputElement>('#input-quick-label');
-      if (quickLabelInput && quickLabelInput.value !== nextVal) {
-        quickLabelInput.value = nextVal;
-      }
       this.syncTopbarHistoryButtons();
 
       // Debounced 3D mesh refresh (leaves all DOM buttons intact)
@@ -2453,12 +2432,6 @@ class GridfinityStudioApp {
       );
       card.querySelector('#step-dy-inc')?.addEventListener('click', () =>
         this.mutateActiveBin((b) => (b.dividersY = Math.min(6, b.dividersY + 1)), 'Adjust dividers'),
-      );
-      card.querySelector('#step-qty-dec')?.addEventListener('click', () =>
-        this.mutateActiveBin((b) => (b.quantity = Math.max(1, b.quantity - 1)), 'Adjust copies'),
-      );
-      card.querySelector('#step-qty-inc')?.addEventListener('click', () =>
-        this.mutateActiveBin((b) => (b.quantity = Math.min(20, b.quantity + 1)), 'Adjust copies'),
       );
     }
     card.scrollTop = prevScrollTop;
@@ -2963,11 +2936,8 @@ class GridfinityStudioApp {
     const stackBannerHtml = this.renderStackIssueBanner();
     const hasBins = this.state.bins.length > 0;
     const selectedOnLayer = activeLayerBins.find((b) => b.id === this.state.selectedBinId) ?? null;
-    const selectedU = selectedOnLayer ? resolveBinHeightU(selectedOnLayer) : GF.STANDARD_FULL_U;
-    const selectedScoopOn = selectedOnLayer ? hasAnyScoop(selectedOnLayer) : false;
-    const selectedNotchAllowed = selectedOnLayer ? canHaveSideNotches(selectedOnLayer) : false;
-    const selectedNotchOn = selectedOnLayer ? selectedNotchAllowed && hasAnyNotch(selectedOnLayer) : false;
-    const selectedLipOn = selectedOnLayer ? selectedOnLayer.stackable : true;
+    const selectedIdx = selectedOnLayer ? this.state.bins.findIndex((b) => b.id === selectedOnLayer.id) : -1;
+    const selectedIsLayer2 = Boolean(selectedOnLayer && selectedOnLayer.drawerLayer === 1);
 
     const stratLabels: Record<AutofillStrategy, string> = {
       balanced: 'Balanced',
@@ -3026,38 +2996,27 @@ class GridfinityStudioApp {
         ${
           selectedOnLayer
             ? `
-          <div class="step1-quick-bar" role="group" aria-label="Selected bin quick editor">
-            <div class="step1-quick-row">
-              <div class="step1-quick-id">
+          <div class="drawer-tray-bar" role="group" aria-label="Selected tray actions">
+            <div class="drawer-tray-row">
+              <div class="drawer-tray-id">
                 <span class="bin-dot" style="background:${selectedOnLayer.color}"></span>
-                <input
-                  id="input-quick-label"
-                  type="text"
-                  class="step1-quick-label-input"
-                  maxlength="24"
-                  placeholder="${escapeHtml(selectedOnLayer.name)}"
-                  value="${escapeHtml(selectedOnLayer.labelText)}"
-                  aria-label="Selected tray label"
-                  title="Type a label to auto-enable the 3D label shelf"
-                  autocomplete="off"
-                />
+                <span class="drawer-tray-title">Tray ${selectedIdx + 1}/${this.state.bins.length}</span>
+                ${selectedIsLayer2 ? `<span class="layer-pill-tag">L2</span>` : ''}
               </div>
-              <div class="step1-quick-btns">
-                <button id="btn-quick-rotate" type="button" class="mini-icon-btn" title="Rotate 90° (R)" aria-label="Rotate selected tray 90 degrees">${ICONS.rotateCw}</button>
-                <button id="btn-quick-dup" type="button" class="mini-icon-btn" title="Duplicate tray (D)" aria-label="Duplicate selected tray">${ICONS.copy}</button>
-                <button id="btn-quick-del" type="button" class="mini-icon-btn danger" title="Delete tray (Del)" aria-label="Delete selected tray">${ICONS.trash}</button>
+              <div class="header-icon-actions">
+                <button id="btn-prev-bin" type="button" class="mini-icon-btn" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Previous tray" aria-label="Previous tray">${ICONS.arrowLeft}</button>
+                <button id="btn-next-bin" type="button" class="mini-icon-btn" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Next tray" aria-label="Next tray">${ICONS.arrowRight}</button>
+                <button id="btn-rotate-shape" type="button" class="mini-icon-btn" title="Rotate 90° (R)" aria-label="Rotate tray 90 degrees">${ICONS.rotateCw}</button>
+                <button id="btn-dup-selected" type="button" class="mini-icon-btn" title="Duplicate tray (D)" aria-label="Duplicate tray">${ICONS.copy}</button>
+                <button id="btn-del-selected" type="button" class="mini-icon-btn danger" ${this.state.bins.length === 0 ? 'disabled' : ''} title="Delete tray (Del)" aria-label="Delete tray">${ICONS.trash}</button>
               </div>
             </div>
-            <div class="step1-quick-controls">
-              <div class="step1-u-stepper" role="group" aria-label="Tray height in 7mm U">
-                <button id="btn-quick-u-dec" type="button" aria-label="Decrease height U" ${selectedU <= 2 ? 'disabled' : ''}>−</button>
-                <span>${selectedU}U</span>
-                <button id="btn-quick-u-inc" type="button" aria-label="Increase height U" ${selectedU >= 12 ? 'disabled' : ''}>+</button>
-              </div>
-              <div class="step1-quick-toggles">
-                <button id="btn-quick-scoop" type="button" class="soft-chip ${selectedScoopOn ? 'active' : ''}" aria-pressed="${selectedScoopOn}" title="Toggle front floor scoop">Scoop</button>
-                <button id="btn-quick-notch" type="button" class="soft-chip ${selectedNotchOn ? 'active' : ''}" aria-pressed="${selectedNotchOn}" ${selectedNotchAllowed ? '' : 'disabled'} title="${selectedNotchAllowed ? 'Toggle side finger notches' : 'Side notches require a 2+ unit wall'}">Notch</button>
-                <button id="btn-quick-lip" type="button" class="soft-chip ${selectedLipOn ? 'active' : ''}" aria-pressed="${selectedLipOn}" title="Toggle Gridfinity stacking lip">Lip</button>
+            <div class="drawer-tray-copies">
+              <span class="adv-row-label">Print Copies</span>
+              <div class="stepper compact" role="group" aria-label="Print copies">
+                <button id="step-qty-dec" type="button" aria-label="Decrease print copies" ${selectedOnLayer.quantity <= 1 ? 'disabled' : ''}>−</button>
+                <span class="stepper-val">${selectedOnLayer.quantity}</span>
+                <button id="step-qty-inc" type="button" aria-label="Increase print copies" ${selectedOnLayer.quantity >= 20 ? 'disabled' : ''}>+</button>
               </div>
             </div>
           </div>
@@ -3147,103 +3106,17 @@ class GridfinityStudioApp {
     });
 
     if (selectedOnLayer) {
-      const quickLabelInput = card.querySelector<HTMLInputElement>('#input-quick-label');
-      quickLabelInput?.addEventListener('input', () => {
-        const nextVal = sanitizeLabelText(quickLabelInput.value);
-        const target = this.getActiveBin();
-        this.recordUndo('Edit bin label', `label:${target.id}`);
-        target.labelText = nextVal;
-        const bestAutoSeg = this.pickBestUnnotchedLabelSeg(target);
-        if (nextVal.length > 0 && !target.labelShelf && bestAutoSeg) {
-          this.reconcileLabelWithNotches(target);
-          target.labelShelf = true;
-        }
-        this.packCacheKey = '';
-        this.saveState();
-
-        this.root.querySelectorAll<HTMLElement>('[data-tile-label]').forEach((el) => {
-          if (el.dataset.tileLabel !== target.id) return;
-          el.textContent = nextVal;
-          el.style.display = nextVal.length > 0 ? '' : 'none';
-        });
-        const leftLabelInput = this.root.querySelector<HTMLInputElement>('#bin-label-input');
-        if (leftLabelInput && leftLabelInput.value !== nextVal) {
-          leftLabelInput.value = nextVal;
-        }
-        this.syncTopbarHistoryButtons();
-
-        this.clearLabelDebounce();
-        this.labelInputDebounce = window.setTimeout(() => {
-          this.labelInputDebounce = null;
-          this.renderViewport(false, this.getProjectPackResult());
-          this.syncTopbarHistoryButtons();
-        }, 110);
-      });
-      quickLabelInput?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          quickLabelInput.blur();
-        }
-      });
-      quickLabelInput?.addEventListener('blur', () => {
-        if (this.labelInputDebounce !== null) {
-          this.clearLabelDebounce();
-          this.renderViewport(false, this.getProjectPackResult());
-        }
-        this.syncTopbarHistoryButtons();
-      });
-
-      const adjustQuickU = (delta: number) => {
-        this.mutateActiveBin((b) => {
-          const nextU = Math.max(2, Math.min(12, resolveBinHeightU(b) + delta));
-          b.customU = nextU;
-          if (nextU === GF.STANDARD_FULL_U) {
-            b.heightPreset = 'full';
-            b.useCustomU = false;
-          } else if (nextU === GF.STANDARD_HALF_U) {
-            b.heightPreset = 'half';
-            b.useCustomU = false;
-          } else {
-            b.useCustomU = true;
-          }
-        }, 'Adjust height U');
-      };
-
-      card.querySelector('#btn-quick-u-dec')?.addEventListener('click', () => adjustQuickU(-1));
-      card.querySelector('#btn-quick-u-inc')?.addEventListener('click', () => adjustQuickU(1));
-      card.querySelector('#btn-quick-scoop')?.addEventListener('click', () => {
-        this.mutateActiveBin((b) => {
-          const enabled = !hasAnyScoop(b);
-          b.floorScoop = enabled;
-          b.floorScoopSides = enabled
-            ? { north: false, south: true, east: false, west: false }
-            : { north: false, south: false, east: false, west: false };
-        }, 'Toggle floor scoop');
-      });
-      card.querySelector('#btn-quick-notch')?.addEventListener('click', () => {
-        this.mutateActiveBin((b) => {
-          if (!canHaveSideNotches(b) || hasAnyNotch(b)) {
-            b.notches = { north: false, south: false, east: false, west: false };
-            return;
-          }
-          const elig = getNotchEligibility(b);
-          const preferNS = b.gridX >= b.gridY ? elig.north || elig.south : !(elig.east || elig.west);
-          b.notches = clampNotchesForBin(
-            b,
-            preferNS
-              ? { north: true, south: true, east: false, west: false }
-              : { north: false, south: false, east: true, west: true },
-          );
-        }, 'Toggle side notches');
-      });
-      card.querySelector('#btn-quick-lip')?.addEventListener('click', () => {
-        this.mutateActiveBin((b) => {
-          b.stackable = !b.stackable;
-        }, 'Toggle stackable lip');
-      });
-      card.querySelector('#btn-quick-rotate')?.addEventListener('click', () => this.rotateActiveBinCW());
-      card.querySelector('#btn-quick-dup')?.addEventListener('click', () => this.duplicateBin(selectedOnLayer));
-      card.querySelector('#btn-quick-del')?.addEventListener('click', () => this.deleteBin(selectedOnLayer.id));
+      card.querySelector('#btn-prev-bin')?.addEventListener('click', () => this.cycleSelectedBin(-1));
+      card.querySelector('#btn-next-bin')?.addEventListener('click', () => this.cycleSelectedBin(1));
+      card.querySelector('#btn-rotate-shape')?.addEventListener('click', () => this.rotateActiveBinCW());
+      card.querySelector('#btn-dup-selected')?.addEventListener('click', () => this.duplicateBin(selectedOnLayer));
+      card.querySelector('#btn-del-selected')?.addEventListener('click', () => this.deleteBin(selectedOnLayer.id));
+      card.querySelector('#step-qty-dec')?.addEventListener('click', () =>
+        this.mutateActiveBin((b) => (b.quantity = Math.max(1, b.quantity - 1)), 'Adjust copies'),
+      );
+      card.querySelector('#step-qty-inc')?.addEventListener('click', () =>
+        this.mutateActiveBin((b) => (b.quantity = Math.min(20, b.quantity + 1)), 'Adjust copies'),
+      );
     }
 
     card.querySelector('#btn-drawer-autofill')?.addEventListener('click', () => {
