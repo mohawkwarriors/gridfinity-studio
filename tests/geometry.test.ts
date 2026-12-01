@@ -397,7 +397,7 @@ describe('Gridfinity Geometry Engine', () => {
     expect(lRep.bounds.sizeY).toBeCloseTo(3 * 42 - 0.5, 2);
   });
 
-  it('auto-steps perpendicular dividers cleanly beneath the label shelf without floor gaps or shelf collision', () => {
+  it('contours dividers flush against the label shelf underside without horizontal or vertical gaps', () => {
     const bin = createDefaultBin({
       gridX: 2,
       gridY: 2,
@@ -405,43 +405,134 @@ describe('Gridfinity Geometry Engine', () => {
       dividersX: 2,
       labelShelf: true,
       labelSide: 'north',
+      labelText: 'M8',
     });
     const { mesh, metrics } = generateBinMesh(bin);
     const report = validateMesh(mesh);
     expect(report.isWatertight).toBe(true);
+    expect(report.openEdges).toBe(0);
+    expect(report.nonManifoldEdges).toBe(0);
+    expect(report.degenerateTriangles).toBe(0);
 
     const shelfComp = mesh.components!.find((c) => c.name === 'label_shelf')!;
     const divComps = mesh.components!.filter((c) => c.name.startsWith('divider_x'));
     expect(shelfComp).toBeDefined();
-    expect(divComps.length).toBeGreaterThanOrEqual(2); // main tall span + stepped under-shelf span
+    expect(divComps.length).toBe(1); // single continuous contoured divider solid
 
-    let shelfMinY = Infinity;
-    let shelfMinZ = Infinity;
+    // Measure actual shelf front edge across the flat center span (away from corner flares) vs wall back
+    const wallInnerY = (2 * GF.PITCH - GF.CLEARANCE_XY) / 2 - GF.WALL_THICKNESS;
+    let shelfFrontCenterY = Infinity;
     for (let i = shelfComp.indexStart; i < shelfComp.indexStart + shelfComp.indexCount; i++) {
       const vi = mesh.indices[i] * 3;
-      if (mesh.positions[vi + 1] < shelfMinY) shelfMinY = mesh.positions[vi + 1];
-      if (mesh.positions[vi + 2] < shelfMinZ) shelfMinZ = mesh.positions[vi + 2];
+      const x = mesh.positions[vi];
+      const y = mesh.positions[vi + 1];
+      if (Math.abs(x) < 32.0 && y < shelfFrontCenterY) {
+        shelfFrontCenterY = y;
+      }
     }
 
-    // Check divider maxZ inside the shelf Y zone stays below the shelf underside (no collision!)
-    // while divider outside the shelf reaches full interior height!
-    let maxZUnderShelf = -Infinity;
-    let maxZOutsideShelf = -Infinity;
+    // Verify divider maintains full interior height right up to the shelf lip (zero horizontal gap!)
+    // and smoothly drops along the curved cove to seal against the back wall without poking out the top.
+    const expectedFullTop = metrics.bodyHeight - GF.DIVIDER_TOP_CLEARANCE;
+    let maxZAtFrontLip = -Infinity;
+    let maxZMidCove = -Infinity;
+    let maxZAtWall = -Infinity;
+    let maxYReach = -Infinity;
+    const midCoveY = (shelfFrontCenterY + wallInnerY) * 0.5;
+
     for (const comp of divComps) {
       for (let i = comp.indexStart; i < comp.indexStart + comp.indexCount; i++) {
         const vi = mesh.indices[i] * 3;
         const y = mesh.positions[vi + 1];
         const z = mesh.positions[vi + 2];
-        if (y > shelfMinY + 0.6) {
-          if (z > maxZUnderShelf) maxZUnderShelf = z;
-        } else if (y < shelfMinY - 1.0) {
-          if (z > maxZOutsideShelf) maxZOutsideShelf = z;
+        if (y > maxYReach) maxYReach = y;
+        if (y <= shelfFrontCenterY + 0.35 && y >= shelfFrontCenterY - 1.5 && z > maxZAtFrontLip) {
+          maxZAtFrontLip = z;
+        }
+        if (Math.abs(y - midCoveY) < 1.5 && z > maxZMidCove) {
+          maxZMidCove = z;
+        }
+        if (y >= wallInnerY - 0.1 && z > maxZAtWall) {
+          maxZAtWall = z;
         }
       }
     }
-    expect(maxZOutsideShelf).toBeGreaterThan(metrics.bodyHeight - 3.0);
-    expect(maxZUnderShelf).toBeGreaterThan(GF.FLOOR_Z + 10);
-    expect(maxZUnderShelf).toBeLessThanOrEqual(shelfMinZ + 0.15);
+
+    expect(maxYReach).toBeGreaterThan(wallInnerY); // reaches inside back wall
+    expect(maxZAtFrontLip).toBeCloseTo(expectedFullTop, 2); // zero horizontal gap before shelf lip
+    expect(maxZMidCove).toBeGreaterThan(expectedFullTop - 10.0); // follows curved cove, not chopped flat!
+    expect(maxZMidCove).toBeLessThan(expectedFullTop);
+    expect(maxZAtWall).toBeGreaterThan(GF.FLOOR_Z + 12.0);
+    expect(maxZAtWall).toBeLessThan(expectedFullTop - 10.0);
+
+    // 3U half-height and 4U bins must still emit the contoured divider all the way to the wall (never dropped!)
+    for (const customU of [3, 4]) {
+      const shallow = createDefaultBin({
+        gridX: 2,
+        gridY: 2,
+        useCustomU: true,
+        customU,
+        dividersX: 2,
+        labelShelf: true,
+        labelSide: 'north',
+      });
+      const sRes = generateBinMesh(shallow);
+      const sRep = validateMesh(sRes.mesh);
+      expect(sRep.isWatertight, `${customU}U watertight`).toBe(true);
+      expect(sRep.degenerateTriangles, `${customU}U degenerate`).toBe(0);
+      const sDiv = sRes.mesh.components!.find((c) => c.name.startsWith('divider_x'))!;
+      let sMaxY = -Infinity;
+      for (let i = sDiv.indexStart; i < sDiv.indexStart + sDiv.indexCount; i++) {
+        const y = sRes.mesh.positions[sRes.mesh.indices[i] * 3 + 1];
+        if (y > sMaxY) sMaxY = y;
+      }
+      expect(sMaxY, `${customU}U divider reaches back wall`).toBeGreaterThan(wallInnerY);
+    }
+
+    // All 4 label sides with perpendicular + parallel dividers, notched side wall, and recessed pocket stay watertight
+    for (const side of ['north', 'south', 'east', 'west'] as const) {
+      const notchSide = side === 'west' || side === 'east' ? 'south' : 'west';
+      const multi = createDefaultBin({
+        gridX: 3,
+        gridY: 2,
+        heightPreset: 'full',
+        notches: {
+          north: false,
+          south: notchSide === 'south',
+          east: false,
+          west: notchSide === 'west',
+        },
+        dividersX: 3,
+        dividersY: 2,
+        labelShelf: true,
+        labelSide: side,
+        labelText: 'M8',
+      });
+      const mRes = generateBinMesh(multi, { mode: 'recessed', embossHeightMm: 0.4 });
+      const mRep = validateMesh(mRes.mesh);
+      expect(mRep.isWatertight, `${side} recessed watertight`).toBe(true);
+      expect(mRep.degenerateTriangles, `${side} recessed degenerate`).toBe(0);
+      for (const cv of mRep.componentVolumes ?? []) {
+        expect(cv.signedVolumeMm3, `${side}:${cv.name} positive volume`).toBeGreaterThan(0);
+      }
+    }
+
+    // Parallel divider tucked under label shelf (1x1 with dividersY=4) contours cleanly too
+    const parallelBin = createDefaultBin({
+      gridX: 1,
+      gridY: 1,
+      heightPreset: 'full',
+      dividersY: 4,
+      labelShelf: true,
+      labelSide: 'north',
+    });
+    const pRes = generateBinMesh(parallelBin);
+    const pRep = validateMesh(pRes.mesh);
+    expect(pRep.isWatertight).toBe(true);
+    expect(pRep.degenerateTriangles).toBe(0);
+    for (const cv of pRep.componentVolumes ?? []) {
+      expect(cv.signedVolumeMm3, `parallel:${cv.name} positive volume`).toBeGreaterThan(0);
+    }
   });
 
   it('maintains positive stacking lip radial clearance across upper base bevel dz = 0.8..4.4 mm', () => {
@@ -536,12 +627,15 @@ describe('Gridfinity Geometry Engine', () => {
     }
   });
 
-  it('generates watertight outward-wound floor scoops on any chosen cardinal wall(s), 1x1 all-4-wall, tapered, and L-shapes', () => {
+  it('generates watertight outward-wound floor scoops with smooth G1 corner blends across adjoining walls, 1x1 all-4-wall, tapered, and L-shapes', () => {
     const cases = [
       { name: 'north-only', bin: createDefaultBin({ gridX: 2, gridY: 2, floorScoopSides: { north: true, south: false, east: false, west: false } }), expectedComps: 1 },
       { name: 'east-only', bin: createDefaultBin({ gridX: 3, gridY: 2, floorScoopSides: { north: false, south: false, east: true, west: false } }), expectedComps: 1 },
       { name: 'west-only-tapered', bin: createDefaultBin({ gridX: 2, gridY: 3, floorScoopFull: false, floorScoopSides: { north: false, south: false, east: false, west: true } }), expectedComps: 1 },
-      { name: 'all-4-walls-1x1', bin: createDefaultBin({ gridX: 1, gridY: 1, floorScoopRadius: 18, floorScoopSides: { north: true, south: true, east: true, west: true } }), expectedComps: 4 },
+      { name: 'adjoining-north-east', bin: createDefaultBin({ gridX: 1, gridY: 2, floorScoopRadius: 12, floorScoopSides: { north: true, south: false, east: true, west: false } }), expectedComps: 1 },
+      { name: 'adjoining-south-west-unequal-r', bin: createDefaultBin({ gridX: 2, gridY: 2, notches: { north: false, south: true, east: false, west: false }, floorScoopRadius: 14, floorScoopSides: { north: false, south: true, east: false, west: true } }), expectedComps: 1 },
+      { name: 'opposite-north-south', bin: createDefaultBin({ gridX: 2, gridY: 2, floorScoopSides: { north: true, south: true, east: false, west: false } }), expectedComps: 2 },
+      { name: 'all-4-walls-1x1', bin: createDefaultBin({ gridX: 1, gridY: 1, floorScoopRadius: 18, floorScoopSides: { north: true, south: true, east: true, west: true } }), expectedComps: 1 },
       {
         name: 'all-4-walls-L-shape',
         bin: createDefaultBin({
@@ -554,7 +648,7 @@ describe('Gridfinity Geometry Engine', () => {
           labelSide: 'east',
           labelText: 'PARTS',
         }),
-        expectedComps: 6,
+        expectedComps: 1,
       },
     ];
 
@@ -577,5 +671,25 @@ describe('Gridfinity Geometry Engine', () => {
       expect(rep.bounds.sizeX).toBeCloseTo(tc.bin.gridX * 42 - 0.5, 2);
       expect(rep.bounds.sizeY).toBeCloseTo(tc.bin.gridY * 42 - 0.5, 2);
     }
+
+    // Verify smooth floor arc in NE corner of adjoining North+East scoop (toe sweeps smoothly inside (innerHx-R, innerHy-R))
+    const neRes = generateBinMesh(cases[3].bin);
+    const neScoop = neRes.mesh.components!.find((c) => c.name === 'floor_scoop')!;
+    const innerHx = (1 * GF.PITCH - GF.CLEARANCE_XY) / 2 - GF.WALL_THICKNESS;
+    const innerHy = (2 * GF.PITCH - GF.CLEARANCE_XY) / 2 - GF.WALL_THICKNESS;
+    const r = 12;
+    let hasRoundedCornerToe = false;
+    for (let i = neScoop.indexStart; i < neScoop.indexStart + neScoop.indexCount; i++) {
+      const vi = neRes.mesh.indices[i] * 3;
+      const x = neRes.mesh.positions[vi];
+      const y = neRes.mesh.positions[vi + 1];
+      const z = neRes.mesh.positions[vi + 2];
+      // Floor toe vertices near GF.FLOOR_Z in the NE quadrant must round smoothly inward past (innerHx - r, innerHy - r)
+      if (Math.abs(z - GF.FLOOR_Z) < 0.05 && x < innerHx - r - 0.3 && y < innerHy - r - 0.3) {
+        hasRoundedCornerToe = true;
+        break;
+      }
+    }
+    expect(hasRoundedCornerToe).toBe(true);
   });
 });

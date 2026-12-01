@@ -291,6 +291,52 @@ class MeshBuilder {
     }
   }
 
+  /**
+   * Lofts a closed watertight solid (open chain or closed ring) along an arbitrary 3D CCW perimeter path.
+   * Each slice must have K >= 3 vertices ordered (sBack, zBot) -> (sFront, zBot) -> curve -> (sBack, zTop)
+   * so that outward normals point into the interior cavity and downward at -Z.
+   */
+  addLoftedSlices3D(
+    slices: Array<Array<[number, number, number]>>,
+    closed: boolean,
+  ): void {
+    const numSlices = slices.length;
+    if (numSlices < (closed ? 3 : 2)) return;
+    const k = slices[0].length;
+    if (k < 3) return;
+
+    const rings: number[][] = [];
+    for (let s = 0; s < numSlices; s++) {
+      const pts = slices[s];
+      const ring: number[] = new Array(k);
+      for (let i = 0; i < k; i++) {
+        ring[i] = this.addVertex(pts[i][0], pts[i][1], pts[i][2]);
+      }
+      rings.push(ring);
+    }
+
+    const segCount = closed ? numSlices : numSlices - 1;
+    for (let s = 0; s < segCount; s++) {
+      const a = rings[s];
+      const b = rings[(s + 1) % numSlices];
+      for (let i = 0; i < k; i++) {
+        const j = (i + 1) % k;
+        this.addQuad(a[i], a[j], b[j], b[i]);
+      }
+    }
+
+    if (!closed) {
+      const first = rings[0];
+      const last = rings[numSlices - 1];
+      for (let i = 1; i < k - 1; i++) {
+        // End cap (+T)
+        this.addTri(last[0], last[i], last[i + 1]);
+        // Start cap (-T)
+        this.addTri(first[0], first[i + 1], first[i]);
+      }
+    }
+  }
+
   build(): TriangleMesh {
     return {
       positions: new Float32Array(this.coords),
@@ -1197,6 +1243,9 @@ export function generateBinMesh(
     zUnderShelf: number;
     wall: WallDir;
     runKey: string;
+    evalUndersideZ: (u: number, d: number) => number;
+    sampleDepthStops: (u: number) => number[];
+    sampleAlongStops: () => number[];
   }
   let shelfEnvelope: ShelfEnvelope | null = null;
 
@@ -1309,6 +1358,124 @@ export function generateBinMesh(
       const flareSegs = 6;
       const wingSegs = 8;
 
+      // Single source of truth for the shelf cross-section at any station `u` along the wall
+      const evalShelfSection = (u: number) => {
+        let dBack = wallInner + wallSign * wallEmbed;
+        if (touchStart && u < seg.startCoord) {
+          const du = Math.min(rEmbed, seg.startCoord - u);
+          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+        } else if (touchEnd && u > seg.endCoord) {
+          const du = Math.min(rEmbed, u - seg.endCoord);
+          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+        }
+        const dWallCurve =
+          wallSign > 0
+            ? Math.min(wallInner, dBack - wallEmbed)
+            : Math.max(wallInner, dBack + wallEmbed);
+
+        let localDepth = baseDepth;
+        if (touchStart) {
+          const distFromCorner = Math.max(0, u - seg.startCoord);
+          if (distFromCorner < flareLen) {
+            const t = 1 - distFromCorner / flareLen;
+            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
+            localDepth += maxFlareDepth * f * f;
+          }
+        } else if (u < uLo + wingLen) {
+          const t = Math.max(0, Math.min(1, (u - uLo) / wingLen));
+          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
+          localDepth *= wingScale;
+        }
+
+        if (touchEnd) {
+          const distFromCorner = Math.max(0, seg.endCoord - u);
+          if (distFromCorner < flareLen) {
+            const t = 1 - distFromCorner / flareLen;
+            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
+            localDepth += maxFlareDepth * f * f;
+          }
+        } else if (u > uHi - wingLen) {
+          const t = Math.max(0, Math.min(1, (uHi - u) / wingLen));
+          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
+          localDepth *= wingScale;
+        }
+
+        const dTip =
+          wallSign > 0
+            ? Math.min(dWallCurve - lipR * 1.4, wallInner - localDepth)
+            : Math.max(dWallCurve + lipR * 1.4, wallInner + localDepth);
+        const dLipCenter = dTip + wallSign * lipR;
+        const ddCove = Math.max(0.5, wallSign * (dWallCurve - dLipCenter));
+        const drop = Math.min(maxCoveDrop, ddCove * 1.48);
+        const zBackBot = zFrontBot - drop;
+
+        const q0: [number, number] = [dLipCenter, zFrontBot];
+        const q1: [number, number] = [dLipCenter + wallSign * ddCove * 0.45, zFrontBot - drop * 0.33];
+        const q2: [number, number] = [dWallCurve, zFrontBot - drop * 0.73];
+        const q3: [number, number] = [dWallCurve, zBackBot];
+
+        return { dBack, dWallCurve, dTip, dLipCenter, ddCove, drop, zBackBot, q0, q1, q2, q3 };
+      };
+
+      const evalUndersideZ = (u: number, d: number): number => {
+        if (u < uLo || u > uHi) return Infinity;
+        const sec = evalShelfSection(u);
+        const s = wallSign * (d - sec.dTip);
+        if (s <= 0) return Infinity;
+        if (s < lipR) {
+          const dx = lipR - s;
+          return zTop - lipR - Math.sqrt(Math.max(0, lipR * lipR - dx * dx));
+        }
+        const sFromWall = wallSign * (sec.dWallCurve - d);
+        if (sFromWall <= 0) return sec.zBackBot;
+        let tLo = 0;
+        let tHi = 1;
+        for (let iter = 0; iter < 24; iter++) {
+          const tMid = (tLo + tHi) * 0.5;
+          const dMid = evalCubicBezier2D(sec.q0, sec.q1, sec.q2, sec.q3, tMid)[0];
+          if (wallSign * (d - dMid) >= 0) {
+            tLo = tMid;
+          } else {
+            tHi = tMid;
+          }
+        }
+        return evalCubicBezier2D(sec.q0, sec.q1, sec.q2, sec.q3, (tLo + tHi) * 0.5)[1];
+      };
+
+      const sampleDepthStops = (u: number): number[] => {
+        if (u < uLo || u > uHi) return [];
+        const sec = evalShelfSection(u);
+        const stops: number[] = [
+          sec.dTip,
+          sec.dTip + wallSign * lipR * 0.35,
+          sec.dTip + wallSign * lipR * 0.7,
+          sec.dLipCenter,
+        ];
+        const coveSamples = 14;
+        for (let k = 1; k < coveSamples; k++) {
+          stops.push(evalCubicBezier2D(sec.q0, sec.q1, sec.q2, sec.q3, k / coveSamples)[0]);
+        }
+        stops.push(sec.dWallCurve);
+        return stops;
+      };
+
+      const sampleAlongStops = (): number[] => {
+        const stops: number[] = [uLo - 0.04, uLo, uHi, uHi + 0.04];
+        if (touchStart) {
+          stops.push(seg.startCoord);
+          for (let k = 1; k <= 6; k++) stops.push(seg.startCoord + (flareLen * k) / 6);
+        } else {
+          for (let k = 1; k <= 6; k++) stops.push(uLo + (wingLen * k) / 6);
+        }
+        if (touchEnd) {
+          stops.push(seg.endCoord);
+          for (let k = 1; k <= 6; k++) stops.push(seg.endCoord - (flareLen * k) / 6);
+        } else {
+          for (let k = 1; k <= 6; k++) stops.push(uHi - (wingLen * k) / 6);
+        }
+        return stops;
+      };
+
       // Optional recessed well carved directly into the flush shelf for non-AMS tactile printing
       const pocketDepth = GF.LABEL_POCKET_DEPTH; // 0.55 mm
       const pocketBevel = 0.25;
@@ -1385,55 +1552,15 @@ export function generateBinMesh(
       let minZBackBot = zFrontBot;
 
       const profiles = us.map((u) => {
-        // Exact wall-hugging back coordinate along inner rounded corners
-        let dBack = wallInner + wallSign * wallEmbed;
-        if (touchStart && u < seg.startCoord) {
-          const du = Math.min(rEmbed, seg.startCoord - u);
-          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
-        } else if (touchEnd && u > seg.endCoord) {
-          const du = Math.min(rEmbed, u - seg.endCoord);
-          dBack = wallInner - wallSign * rInner + wallSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
-        }
-        const dWallCurve =
-          wallSign > 0
-            ? Math.min(wallInner, dBack - wallEmbed)
-            : Math.max(wallInner, dBack + wallEmbed);
-
-        let localDepth = baseDepth;
-        if (touchStart) {
-          const distFromCorner = Math.max(0, u - seg.startCoord);
-          if (distFromCorner < flareLen) {
-            const t = 1 - distFromCorner / flareLen;
-            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
-            localDepth += maxFlareDepth * f * f;
-          }
-        } else if (u < uLo + wingLen) {
-          const t = Math.max(0, Math.min(1, (u - uLo) / wingLen));
-          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
-          localDepth *= wingScale;
-        }
-
-        if (touchEnd) {
-          const distFromCorner = Math.max(0, seg.endCoord - u);
-          if (distFromCorner < flareLen) {
-            const t = 1 - distFromCorner / flareLen;
-            const f = 0.5 - 0.5 * Math.cos(Math.PI * t);
-            localDepth += maxFlareDepth * f * f;
-          }
-        } else if (u > uHi - wingLen) {
-          const t = Math.max(0, Math.min(1, (uHi - u) / wingLen));
-          const wingScale = 0.16 + 0.84 * Math.pow(Math.sin((Math.PI / 2) * t), 0.78);
-          localDepth *= wingScale;
-        }
-
-        const dTip =
-          wallSign > 0
-            ? Math.min(dWallCurve - lipR * 1.4, wallInner - localDepth)
-            : Math.max(dWallCurve + lipR * 1.4, wallInner + localDepth);
-        const dLipCenter = dTip + wallSign * lipR;
-        const ddCove = Math.max(0.5, wallSign * (dWallCurve - dLipCenter));
-        const drop = Math.min(maxCoveDrop, ddCove * 1.48);
-        const zBackBot = zFrontBot - drop;
+        const {
+          dBack,
+          dLipCenter,
+          zBackBot,
+          q0,
+          q1,
+          q2,
+          q3,
+        } = evalShelfSection(u);
         if (zBackBot < minZBackBot) minZBackBot = zBackBot;
 
         // Top deck profile: flat flush deck or beveled recessed pocket well
@@ -1472,10 +1599,6 @@ export function generateBinMesh(
           rawProfile.push([dLipCenter + wallSign * lipR * Math.cos(ang), zLipMid + lipR * Math.sin(ang)]);
         }
 
-        const q0: [number, number] = [dLipCenter, zFrontBot];
-        const q1: [number, number] = [dLipCenter + wallSign * ddCove * 0.45, zFrontBot - drop * 0.33];
-        const q2: [number, number] = [dWallCurve, zFrontBot - drop * 0.73];
-        const q3: [number, number] = [dWallCurve, zBackBot];
         for (let k = 1; k <= coveSegs; k++) {
           rawProfile.push(evalCubicBezier2D(q0, q1, q2, q3, k / coveSegs));
         }
@@ -1502,7 +1625,7 @@ export function generateBinMesh(
       }
       builder.endComponent();
 
-      // Record exact 3D clearance envelope so dividers & South floor scoop never intersect the shelf
+      // Record exact 3D envelope + underside evaluator so dividers contour cleanly against the shelf with zero gap
       const shelfDepthMax = baseDepth + (touchStart || touchEnd ? maxFlareDepth : 0) + 0.4;
       const dNearWall = wallInner + wallSign * embed;
       const dFrontEdge = wallInner - wallSign * shelfDepthMax;
@@ -1518,6 +1641,9 @@ export function generateBinMesh(
         zUnderShelf: minZBackBot - 0.4,
         wall: labelWall,
         runKey: seg.key,
+        evalUndersideZ,
+        sampleDepthStops,
+        sampleAlongStops,
       };
 
       if (sIdx === primaryLabelRunIdx && usableW >= 6.0 && flatDepth >= 3.4) {
@@ -1535,10 +1661,26 @@ export function generateBinMesh(
     });
   }
 
-  // 2. Interior Grid Dividers (seam-safe, concave-corner-safe, per-span rim heights, stepped under label shelf)
+  // 2. Interior Grid Dividers (seam-safe, concave-corner-safe, per-span rim heights, contoured flush against label shelf)
   const divsX = Math.max(1, Math.min(6, Math.round(bin.dividersX)));
   const divsY = Math.max(1, Math.min(6, Math.round(bin.dividersY)));
   const divHalfT = GF.DIVIDER_THICKNESS / 2;
+  const zDivBot = GF.FLOOR_Z - embed;
+  const shelfEmbed = 0.2;
+
+  const buildCleanStations = (lo: number, hi: number, candidates: number[]): number[] => {
+    const interior = candidates
+      .filter((v) => v > lo + 0.03 && v < hi - 0.03)
+      .sort((a, b) => a - b);
+    const out: number[] = [lo];
+    for (const v of interior) {
+      if (v - out[out.length - 1] > 0.025) {
+        out.push(v);
+      }
+    }
+    out.push(hi);
+    return out;
+  };
 
   const emitDividerWithShelfStep = (
     baseName: string,
@@ -1555,54 +1697,78 @@ export function generateBinMesh(
 
     if (!overlapsShelf || !se) {
       builder.beginComponent(baseName);
-      builder.addBox(x0, y0, GF.FLOOR_Z - embed, x1, y1, fullTop);
+      builder.addBox(x0, y0, zDivBot, x1, y1, fullTop);
       builder.endComponent();
       return;
     }
 
-    const underTop = Math.min(fullTop, se.zUnderShelf);
-    const canEmitUnder = underTop >= GF.FLOOR_Z + 2.0;
+    const shelfIsVertical = se.wall === 'east' || se.wall === 'west';
+    const isPerpendicular = isAlongY !== shelfIsVertical;
+    const zTopAt = (u: number, d: number): number =>
+      Math.max(zDivBot + 0.5, Math.min(fullTop, se.evalUndersideZ(u, d) + shelfEmbed));
 
-    // Split along the divider's length axis so open portions keep full height while the under-shelf
-    // section seals the floor cleanly without colliding with the label shelf overhang.
     if (isAlongY) {
-      const cuts: Array<{ lo: number; hi: number; top: number }> = [];
-      if (y0 < se.y0 - 0.5) {
-        cuts.push({ lo: y0, hi: Math.min(y1, se.y0), top: fullTop });
-      }
-      const midLo = Math.max(y0, se.y0);
-      const midHi = Math.min(y1, se.y1);
-      if (canEmitUnder && midHi - midLo >= 1.5) {
-        cuts.push({ lo: midLo, hi: midHi, top: underTop });
-      }
-      if (y1 > se.y1 + 0.5) {
-        cuts.push({ lo: Math.max(y0, se.y1), hi: y1, top: fullTop });
-      }
-      cuts.forEach((part, pIdx) => {
-        if (part.hi - part.lo < 1.5) return;
-        builder.beginComponent(pIdx === 0 ? baseName : `${baseName}_p${pIdx}`);
-        builder.addBox(x0, part.lo, GF.FLOOR_Z - embed, x1, part.hi, part.top);
-        builder.endComponent();
+      const candidates = isPerpendicular
+        ? [
+            ...se.sampleDepthStops(x0),
+            ...se.sampleDepthStops((x0 + x1) * 0.5),
+            ...se.sampleDepthStops(x1),
+          ]
+        : se.sampleAlongStops();
+      const ys = buildCleanStations(y0, y1, candidates);
+      let hasContour = false;
+      const slices = ys.map((y) => {
+        const zL = isPerpendicular ? zTopAt(x0, y) : zTopAt(y, x0);
+        const zR = isPerpendicular ? zTopAt(x1, y) : zTopAt(y, x1);
+        if (zL < fullTop - 1e-4 || zR < fullTop - 1e-4) hasContour = true;
+        return {
+          y,
+          profileXZ: [
+            [x0, zDivBot],
+            [x1, zDivBot],
+            [x1, zR],
+            [x0, zL],
+          ] as Array<[number, number]>,
+        };
       });
+      builder.beginComponent(baseName);
+      if (hasContour) {
+        builder.addLoftedXZ(slices);
+      } else {
+        builder.addBox(x0, y0, zDivBot, x1, y1, fullTop);
+      }
+      builder.endComponent();
     } else {
-      const cuts: Array<{ lo: number; hi: number; top: number }> = [];
-      if (x0 < se.x0 - 0.5) {
-        cuts.push({ lo: x0, hi: Math.min(x1, se.x0), top: fullTop });
-      }
-      const midLo = Math.max(x0, se.x0);
-      const midHi = Math.min(x1, se.x1);
-      if (canEmitUnder && midHi - midLo >= 1.5) {
-        cuts.push({ lo: midLo, hi: midHi, top: underTop });
-      }
-      if (x1 > se.x1 + 0.5) {
-        cuts.push({ lo: Math.max(x0, se.x1), hi: x1, top: fullTop });
-      }
-      cuts.forEach((part, pIdx) => {
-        if (part.hi - part.lo < 1.5) return;
-        builder.beginComponent(pIdx === 0 ? baseName : `${baseName}_p${pIdx}`);
-        builder.addBox(part.lo, y0, GF.FLOOR_Z - embed, part.hi, y1, part.top);
-        builder.endComponent();
+      const candidates = isPerpendicular
+        ? [
+            ...se.sampleDepthStops(y0),
+            ...se.sampleDepthStops((y0 + y1) * 0.5),
+            ...se.sampleDepthStops(y1),
+          ]
+        : se.sampleAlongStops();
+      const xs = buildCleanStations(x0, x1, candidates);
+      let hasContour = false;
+      const slices = xs.map((x) => {
+        const zL = isPerpendicular ? zTopAt(y0, x) : zTopAt(x, y0);
+        const zR = isPerpendicular ? zTopAt(y1, x) : zTopAt(x, y1);
+        if (zL < fullTop - 1e-4 || zR < fullTop - 1e-4) hasContour = true;
+        return {
+          x,
+          profileYZ: [
+            [y0, zDivBot],
+            [y1, zDivBot],
+            [y1, zR],
+            [y0, zL],
+          ] as Array<[number, number]>,
+        };
       });
+      builder.beginComponent(baseName);
+      if (hasContour) {
+        builder.addLoftedYZ(slices);
+      } else {
+        builder.addBox(x0, y0, zDivBot, x1, y1, fullTop);
+      }
+      builder.endComponent();
     }
   };
 
@@ -1769,7 +1935,7 @@ export function generateBinMesh(
     }
   }
 
-  // 3. Multi-wall Floor Scoops (clean circular quarter-fillet on any chosen cardinal walls)
+  // 3. Multi-wall Floor Scoops (clean circular quarter-fillet with smooth G1 corner blends across adjoining walls)
   const activeScoopSides: NotchSides = !bin.floorScoop
     ? { north: false, south: false, east: false, west: false }
     : bin.floorScoopSides &&
@@ -1792,140 +1958,405 @@ export function generateBinMesh(
     const maxByDepthY = Math.min(18, innerCellSpan * (activeScoopSides.north && activeScoopSides.south ? 0.44 : 0.47));
     const maxByDepthX = Math.min(18, innerCellSpan * (activeScoopSides.east && activeScoopSides.west ? 0.44 : 0.47));
 
-    let scoopCompIdx = 0;
+    interface RunScoopSpec {
+      rIdx: number;
+      wall: WallDir;
+      scoopR: number;
+      gridLen: number;
+      innerLen: number;
+      prevConvex: boolean;
+      nextConvex: boolean;
+      sx0: number;
+      sy0: number;
+      dx: number;
+      dy: number;
+      inX: number;
+      inY: number;
+    }
 
-    for (const wall of scoopWalls) {
+    const runSpecs: Array<RunScoopSpec | null> = runs.map((run, rIdx) => {
+      const wall = run.wall;
+      if (!activeScoopSides[wall]) return null;
+      const seg = straightRunsInfo[rIdx];
+      if (!seg || seg.endCoord - seg.startCoord < 6.0) return null;
+
       const isVerticalWall = wall === 'east' || wall === 'west';
       const wSign: 1 | -1 = wall === 'north' || wall === 'east' ? 1 : -1;
       const maxByDepth = isVerticalWall ? maxByDepthX : maxByDepthY;
-      const wallRuns = straightRunsInfo.filter((s) => s.wall === wall);
+      const wallOuter = wSign * seg.fixedCoord;
 
-      for (const seg of wallRuns) {
-        if (seg.endCoord - seg.startCoord < 6.0) continue;
-        const wallOuter = wSign * seg.fixedCoord;
-        const wallInner = wallOuter - wSign * wallT;
-        const dFilletCenter = wallInner - wSign * rInner;
+      // Respect bin height, any finger notch on this wall, and any label shelf on this segment
+      let maxRByHeight = availH - 2.0;
+      if (bin.notches[wall]) {
+        const midRim = rimHeightOnWall(wall, (seg.startCoord + seg.endCoord) / 2, wallOuter);
+        maxRByHeight = Math.min(maxRByHeight, midRim - GF.FLOOR_Z - 2.2);
+      }
+      const activeShelfEnv = shelfEnvelope as ShelfEnvelope | null;
+      if (activeShelfEnv && activeShelfEnv.wall === wall && activeShelfEnv.runKey === seg.key) {
+        maxRByHeight = Math.min(maxRByHeight, activeShelfEnv.zUnderShelf - GF.FLOOR_Z - 0.8);
+      }
+      const scoopR = Math.min(requestedR, maxByDepth, maxRByHeight);
+      if (scoopR < 3.0) return null;
 
-        // Respect bin height, any finger notch on this wall, and any label shelf on this segment
-        let maxRByHeight = availH - 2.0;
-        if (bin.notches[wall]) {
-          const midRim = rimHeightOnWall(wall, (seg.startCoord + seg.endCoord) / 2, wallOuter);
-          maxRByHeight = Math.min(maxRByHeight, midRim - GF.FLOOR_Z - 2.2);
+      const prevConvex = isCornerConvex((rIdx - 1 + numRuns) % numRuns);
+      const nextConvex = isCornerConvex(rIdx);
+      const sx0 = gridXMm(run.startGridV[0]);
+      const sy0 = gridYMm(run.startGridV[1]);
+      const ex0 = gridXMm(run.endGridV[0]);
+      const ey0 = gridYMm(run.endGridV[1]);
+      const gridLen = Math.hypot(ex0 - sx0, ey0 - sy0);
+      const startInset = prevConvex ? c + wallT : wallT - c;
+      const endInset = nextConvex ? c + wallT : wallT - c;
+      const innerLen = gridLen - startInset - endInset;
+      if (innerLen < 6.0) return null;
+
+      return {
+        rIdx,
+        wall,
+        scoopR,
+        gridLen,
+        innerLen,
+        prevConvex,
+        nextConvex,
+        sx0,
+        sy0,
+        dx: run.dir[0],
+        dy: run.dir[1],
+        inX: -run.norm[0],
+        inY: -run.norm[1],
+      };
+    });
+
+    // Identify every convex corner where two adjoining wall-to-wall scoops meet
+    const cornerBlend: boolean[] = runSpecs.map((specA, rIdx) => {
+      if (!fullSpan || !specA) return false;
+      const specB = runSpecs[(rIdx + 1) % numRuns];
+      return specB !== null && isCornerConvex(rIdx);
+    });
+
+    const cornerFloorR: number[] = cornerBlend.map((blends, rIdx) => {
+      if (!blends) return 0;
+      const specA = runSpecs[rIdx]!;
+      const nextIdx = (rIdx + 1) % numRuns;
+      const specB = runSpecs[nextIdx]!;
+      const otherBlendA = cornerBlend[(rIdx - 1 + numRuns) % numRuns];
+      const otherBlendB = cornerBlend[nextIdx];
+      const availA = otherBlendA
+        ? specA.innerLen * 0.5 - specB.scoopR
+        : specA.innerLen - specB.scoopR - (specA.prevConvex ? rInner + 2.0 : 8.5);
+      const availB = otherBlendB
+        ? specB.innerLen * 0.5 - specA.scoopR
+        : specB.innerLen - specA.scoopR - (specB.nextConvex ? rInner + 2.0 : 8.5);
+      return Math.max(
+        0.8,
+        Math.min(0.6 * Math.min(specA.scoopR, specB.scoopR), 0.85 * availA, 0.85 * availB),
+      );
+    });
+
+    const curveSegs = 20;
+    const zBot = GF.FLOOR_Z - embed;
+    const cornerSegs = 8;
+    const shoulderSegs = 8;
+
+    const buildSliceFromFloorWall = (
+      pFloor: [number, number],
+      pWall: [number, number],
+      pBack: [number, number],
+      localR: number,
+    ): Array<[number, number, number]> => {
+      const dx = pWall[0] - pFloor[0];
+      const dy = pWall[1] - pFloor[1];
+      const span = Math.max(0.5, Math.hypot(dx, dy));
+      const hx = dx / span;
+      const hy = dy / span;
+      const sBack = Math.max(span + 0.02, (pBack[0] - pFloor[0]) * hx + (pBack[1] - pFloor[1]) * hy);
+
+      const runoutLen = Math.min(0.4, localR * 0.15);
+      const runoutDip = Math.min(0.08, localR * 0.04, embed * 0.35);
+      const sFrontRunout = -runoutLen;
+      const zFloorRunout = GF.FLOOR_Z - runoutDip;
+      const zCenter = GF.FLOOR_Z + localR;
+      const zTopRunout = zCenter + runoutLen;
+      const sWallRunout = span + Math.min(runoutDip, (sBack - span) * 0.5);
+
+      const pt = (s: number, z: number): [number, number, number] => [
+        pFloor[0] + hx * s,
+        pFloor[1] + hy * s,
+        z,
+      ];
+
+      const out: Array<[number, number, number]> = [
+        pt(sBack, zBot),
+        pt(sFrontRunout, zBot),
+        pt(sFrontRunout, zFloorRunout),
+      ];
+      for (let k = 0; k <= curveSegs; k++) {
+        const theta = (Math.PI / 2) * (k / curveSegs);
+        out.push(pt(span * Math.sin(theta), zCenter - localR * Math.cos(theta)));
+      }
+      out.push(pt(sWallRunout, zTopRunout));
+      out.push(pt(sBack, zTopRunout));
+      return out;
+    };
+
+    interface ScoopSliceEntry {
+      pFloor: [number, number];
+      pWall: [number, number];
+      pBack: [number, number];
+      localR: number;
+    }
+
+    const buildRunEntries = (rIdx: number): ScoopSliceEntry[] => {
+      const spec = runSpecs[rIdx]!;
+      const prevIdx = (rIdx - 1 + numRuns) % numRuns;
+      const nextIdx = (rIdx + 1) % numRuns;
+      const startBlend = cornerBlend[prevIdx];
+      const endBlend = cornerBlend[rIdx];
+      const touchStart = fullSpan && spec.prevConvex && !startBlend;
+      const touchEnd = fullSpan && spec.nextConvex && !endBlend;
+
+      const sWallCornerStart = spec.prevConvex ? c + R_OUT : R_IN - c;
+      const sWallCornerEnd = spec.gridLen - (spec.nextConvex ? c + R_OUT : R_IN - c);
+
+      const sLo = startBlend
+        ? c + wallT + runSpecs[prevIdx]!.scoopR + cornerFloorR[prevIdx]
+        : touchStart
+          ? sWallCornerStart - rEmbed
+          : sWallCornerStart + (spec.prevConvex ? 1.5 : 0.4);
+      const sHi = endBlend
+        ? spec.gridLen - (c + wallT) - (runSpecs[nextIdx]!.scoopR + cornerFloorR[rIdx])
+        : touchEnd
+          ? sWallCornerEnd + rEmbed
+          : sWallCornerEnd - (spec.nextConvex ? 1.5 : 0.4);
+
+      const span = sHi - sLo;
+      if (span < 0.2 && !startBlend && !endBlend) return [];
+
+      const shoulderLen = Math.min(8.5, Math.max(0.5, span) * 0.26);
+      const rawS: number[] = [sLo, sHi];
+
+      if (touchStart) {
+        for (let i = 0; i <= cornerSegs; i++) {
+          const theta = (Math.PI / 2) * (1 - i / cornerSegs);
+          rawS.push(sWallCornerStart - rEmbed * Math.sin(theta));
         }
-        const activeShelfEnv = shelfEnvelope as ShelfEnvelope | null;
-        if (activeShelfEnv && activeShelfEnv.wall === wall && activeShelfEnv.runKey === seg.key) {
-          maxRByHeight = Math.min(maxRByHeight, activeShelfEnv.zUnderShelf - GF.FLOOR_Z - 0.8);
+      } else if (!startBlend) {
+        for (let i = 0; i <= shoulderSegs; i++) {
+          rawS.push(sLo + (shoulderLen * i) / shoulderSegs);
         }
-        const scoopR = Math.min(requestedR, maxByDepth, maxRByHeight);
-        if (scoopR < 3.0) continue;
+      }
 
-        const touchStart = fullSpan && seg.leftConvex;
-        const touchEnd = fullSpan && seg.rightConvex;
+      if (touchEnd) {
+        for (let i = 0; i <= cornerSegs; i++) {
+          const theta = (Math.PI / 2) * (i / cornerSegs);
+          rawS.push(sWallCornerEnd + rEmbed * Math.sin(theta));
+        }
+      } else if (!endBlend) {
+        for (let i = 0; i <= shoulderSegs; i++) {
+          rawS.push(sHi - shoulderLen + (shoulderLen * i) / shoulderSegs);
+        }
+      }
 
-        const uLo = touchStart ? seg.startCoord - rEmbed : seg.startCoord + (seg.leftConvex ? 1.5 : 0.4);
-        const uHi = touchEnd ? seg.endCoord + rEmbed : seg.endCoord - (seg.rightConvex ? 1.5 : 0.4);
-        const span = uHi - uLo;
-        if (span < 6.0) continue;
+      const ss = dedupeSortedX(rawS.filter((v) => v >= sLo - 1e-4 && v <= sHi + 1e-4));
+      if (ss.length === 0 || ss[ss.length - 1] < sHi - 1e-4) {
+        if (sHi > sLo + 0.02) ss.push(sHi);
+      }
 
-        // Build sweep stations: smooth quarter-circle clustering in corners or cosine-tapered shoulders
-        const rawU: number[] = [];
-        const cornerSegs = 8;
-        const shoulderLen = Math.min(8.5, span * 0.26);
-        const shoulderSegs = 8;
+      const wOffset = c + wallT;
+      return ss.map((s) => {
+        const wx = spec.sx0 + spec.dx * s + spec.inX * wOffset;
+        const wy = spec.sy0 + spec.dy * s + spec.inY * wOffset;
 
-        if (touchStart) {
-          for (let i = 0; i <= cornerSegs; i++) {
-            const theta = (Math.PI / 2) * (1 - i / cornerSegs);
-            rawU.push(seg.startCoord - rEmbed * Math.sin(theta));
-          }
+        let backShift = -wallEmbed;
+        let wallShift = 0;
+        if (touchStart && s < sWallCornerStart) {
+          const du = Math.min(rEmbed, sWallCornerStart - s);
+          backShift = rInner - Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+          wallShift = Math.max(0, backShift + 0.02);
+        } else if (touchEnd && s > sWallCornerEnd) {
+          const du = Math.min(rEmbed, s - sWallCornerEnd);
+          backShift = rInner - Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
+          wallShift = Math.max(0, backShift + 0.02);
+        }
+
+        let scale = 1.0;
+        if (!startBlend && !touchStart && s < sLo + shoulderLen) {
+          const frac = Math.max(0, Math.min(1, (s - sLo) / shoulderLen));
+          scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * frac)));
+        }
+        if (!endBlend && !touchEnd && s > sHi - shoulderLen) {
+          const frac = Math.max(0, Math.min(1, (sHi - s) / shoulderLen));
+          scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * frac)));
+        }
+
+        const localR = Math.max(0.45, spec.scoopR * scale);
+        const floorShift = Math.max(wallShift + 0.5, localR);
+
+        return {
+          pFloor: [wx + spec.inX * floorShift, wy + spec.inY * floorShift],
+          pWall: [wx + spec.inX * wallShift, wy + spec.inY * wallShift],
+          pBack: [wx + spec.inX * backShift, wy + spec.inY * backShift],
+          localR,
+        };
+      });
+    };
+
+    const buildCornerEntries = (rIdx: number): ScoopSliceEntry[] => {
+      const specA = runSpecs[rIdx]!;
+      const nextIdx = (rIdx + 1) % numRuns;
+      const specB = runSpecs[nextIdx]!;
+      const rFloor = cornerFloorR[rIdx];
+
+      const uCut = specB.scoopR + rFloor;
+      const vCut = specA.scoopR + rFloor;
+
+      // Local corner frame anchored at virtual sharp inner corner C_in
+      const endGv = runs[rIdx].endGridV;
+      const cInX = gridXMm(endGv[0]) + (c + wallT) * (specA.inX + specB.inX);
+      const cInY = gridYMm(endGv[1]) + (c + wallT) * (specA.inY + specB.inY);
+      const ax = -specA.dx;
+      const ay = -specA.dy;
+      const bx = specB.dx;
+      const by = specB.dy;
+
+      const toWorld = (u: number, v: number): [number, number] => [
+        cInX + u * ax + v * bx,
+        cInY + u * ay + v * by,
+      ];
+
+      // G1 arc-length wall curve from (uCut, 0) -> (rInner, 0) -> rInner arc -> (0, rInner) -> (0, vCut)
+      const len1 = Math.max(0, uCut - rInner);
+      const lenArc = (Math.PI / 2) * rInner;
+      const len2 = Math.max(0, vCut - rInner);
+      const lenTotal = len1 + lenArc + len2;
+
+      const rawT: number[] = [];
+      const approachSegs = 6;
+      const arcSegs = CORNER_SEGS * 2; // hits every bin_shell CORNER_SEGS angle cleanly at 7.5° steps
+      const tArcStart = lenTotal > 1e-6 ? len1 / lenTotal : 0.45;
+      const tArcEnd = lenTotal > 1e-6 ? (len1 + lenArc) / lenTotal : 0.55;
+
+      for (let k = 1; k < approachSegs; k++) {
+        rawT.push((tArcStart * k) / approachSegs);
+      }
+      for (let k = 0; k <= arcSegs; k++) {
+        rawT.push(tArcStart + ((tArcEnd - tArcStart) * k) / arcSegs);
+      }
+      for (let k = 1; k < approachSegs; k++) {
+        rawT.push(tArcEnd + ((1 - tArcEnd) * k) / approachSegs);
+      }
+
+      rawT.sort((a, b) => a - b);
+      const ts: number[] = [];
+      for (const tv of rawT) {
+        if (tv > 1e-4 && tv < 1 - 1e-4 && (ts.length === 0 || tv - ts[ts.length - 1] > 1e-4)) {
+          ts.push(tv);
+        }
+      }
+
+      const out: ScoopSliceEntry[] = [];
+      for (const t of ts) {
+        const alpha = t * (Math.PI / 2);
+        const uf = uCut - rFloor * Math.sin(alpha);
+        const vf = vCut - rFloor * Math.cos(alpha);
+
+        const sArc = t * lenTotal;
+        let uw = 0;
+        let vw = 0;
+        if (sArc <= len1) {
+          uw = uCut - sArc;
+          vw = 0;
+        } else if (sArc <= len1 + lenArc) {
+          const beta = (sArc - len1) / Math.max(1e-6, rInner);
+          uw = rInner * (1 - Math.sin(beta));
+          vw = rInner * (1 - Math.cos(beta));
         } else {
-          for (let i = 0; i <= shoulderSegs; i++) {
-            rawU.push(uLo + (shoulderLen * i) / shoulderSegs);
-          }
+          uw = 0;
+          vw = rInner + (sArc - len1 - lenArc);
         }
 
-        if (touchEnd) {
-          for (let i = 0; i <= cornerSegs; i++) {
-            const theta = (Math.PI / 2) * (i / cornerSegs);
-            rawU.push(seg.endCoord + rEmbed * Math.sin(theta));
-          }
-        } else {
-          for (let i = 0; i <= shoulderSegs; i++) {
-            rawU.push(uHi - shoulderLen + (shoulderLen * i) / shoulderSegs);
-          }
+        const pFloor = toWorld(uf, vf);
+        const pWall = toWorld(uw, vw);
+        const dx = pWall[0] - pFloor[0];
+        const dy = pWall[1] - pFloor[1];
+        const dLen = Math.hypot(dx, dy) || 1;
+        const pBack: [number, number] = [
+          pWall[0] + (dx / dLen) * wallEmbed,
+          pWall[1] + (dy / dLen) * wallEmbed,
+        ];
+        const localR = specA.scoopR + (specB.scoopR - specA.scoopR) * smootherstep(t);
+
+        out.push({ pFloor, pWall, pBack, localR });
+      }
+      return out;
+    };
+
+    const appendEntries = (dest: ScoopSliceEntry[], src: ScoopSliceEntry[]) => {
+      for (const e of src) {
+        const prev = dest[dest.length - 1];
+        if (
+          prev &&
+          Math.hypot(e.pFloor[0] - prev.pFloor[0], e.pFloor[1] - prev.pFloor[1]) < 1e-3 &&
+          Math.hypot(e.pWall[0] - prev.pWall[0], e.pWall[1] - prev.pWall[1]) < 1e-3
+        ) {
+          continue;
         }
+        dest.push(e);
+      }
+    };
 
-        const us = dedupeSortedX(rawU);
-        const curveSegs = 20;
-        const zBot = GF.FLOOR_Z - embed;
+    let scoopCompIdx = 0;
+    const isClosedRing = runSpecs.every((s) => s !== null) && cornerBlend.every(Boolean);
 
-        const slices = us.map((u) => {
-          // Exact wall-hugging back coordinate (strictly inside rounded corner fillets)
-          let dBack = wallInner + wSign * wallEmbed;
-          if (touchStart && u < seg.startCoord) {
-            const du = Math.min(rEmbed, seg.startCoord - u);
-            dBack = dFilletCenter + wSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
-          } else if (touchEnd && u > seg.endCoord) {
-            const du = Math.min(rEmbed, u - seg.endCoord);
-            dBack = dFilletCenter + wSign * Math.sqrt(Math.max(0, rEmbed * rEmbed - du * du));
-          }
-
-          // Smooth cosine-bell radius taper on non-wall-touching ends so tips melt flush into the floor
-          let scale = 1.0;
-          if (!touchStart && u < uLo + shoulderLen) {
-            const frac = Math.max(0, Math.min(1, (u - uLo) / shoulderLen));
-            scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * frac)));
-          }
-          if (!touchEnd && u > uHi - shoulderLen) {
-            const frac = Math.max(0, Math.min(1, (uHi - u) / shoulderLen));
-            scale = Math.min(scale, 0.04 + 0.96 * (0.5 - 0.5 * Math.cos(Math.PI * frac)));
-          }
-
-          const localR = Math.max(0.45, scoopR * scale);
-          const dCenterRaw = wallInner - wSign * localR;
-          const dCenter = wSign < 0 ? Math.max(dBack + 0.5, dCenterRaw) : Math.min(dBack - 0.5, dCenterRaw);
-          const zCenter = GF.FLOOR_Z + localR;
-
-          // Gentle ~11° buried tangent runouts tuck the 90° solid closure strictly below the floor
-          // and inside the wall so zero sharp seam lines appear on the visible interior.
-          const runoutLen = Math.min(0.40, localR * 0.15);
-          const runoutDip = Math.min(0.08, localR * 0.04, embed * 0.35);
-          const dFrontRunout = dCenter - wSign * runoutLen;
-          const zFloorRunout = GF.FLOOR_Z - runoutDip;
-          const zTopRunout = zCenter + runoutLen;
-
-          const rawProfile: Array<[number, number]> = [
-            [dBack, zBot],
-            [dFrontRunout, zBot],
-            [dFrontRunout, zFloorRunout],
-          ];
-          let lastPd = dCenter;
-          for (let k = 0; k <= curveSegs; k++) {
-            const theta = (Math.PI / 2) * (k / curveSegs);
-            const pdRaw = dCenter + wSign * localR * Math.sin(theta);
-            const pd = wSign < 0 ? Math.max(dBack + 0.02, pdRaw) : Math.min(dBack - 0.02, pdRaw);
-            const pz = zCenter - localR * Math.cos(theta);
-            rawProfile.push([pd, pz]);
-            lastPd = pd;
-          }
-          const dWallRaw = lastPd + wSign * runoutDip;
-          const dWallRunout = wSign < 0 ? Math.max(dBack + 0.01, dWallRaw) : Math.min(dBack - 0.01, dWallRaw);
-          rawProfile.push([dWallRunout, zTopRunout]);
-          rawProfile.push([dBack, zTopRunout]);
-
-          // Strictly CCW winding in (d, z) while keeping vertex 0 at [dBack, zBot]
-          const profile = wSign < 0 ? rawProfile : [rawProfile[0], ...rawProfile.slice(1).reverse()];
-          return { u, profile };
-        });
-
-        builder.beginComponent(scoopCompIdx === 0 ? 'floor_scoop' : `floor_scoop_${scoopCompIdx}`);
-        if (isVerticalWall) {
-          builder.addLoftedXZ(slices.map(({ u, profile }) => ({ y: u, profileXZ: profile })));
-        } else {
-          builder.addLoftedYZ(slices.map(({ u, profile }) => ({ x: u, profileYZ: profile })));
-        }
+    if (isClosedRing && numRuns >= 3) {
+      const entries: ScoopSliceEntry[] = [];
+      for (let rIdx = 0; rIdx < numRuns; rIdx++) {
+        appendEntries(entries, buildRunEntries(rIdx));
+        appendEntries(entries, buildCornerEntries(rIdx));
+      }
+      const first = entries[0];
+      const last = entries[entries.length - 1];
+      if (
+        first &&
+        last &&
+        Math.hypot(first.pFloor[0] - last.pFloor[0], first.pFloor[1] - last.pFloor[1]) < 1e-3 &&
+        Math.hypot(first.pWall[0] - last.pWall[0], first.pWall[1] - last.pWall[1]) < 1e-3
+      ) {
+        entries.pop();
+      }
+      if (entries.length >= 3) {
+        builder.beginComponent('floor_scoop');
+        builder.addLoftedSlices3D(
+          entries.map((e) => buildSliceFromFloorWall(e.pFloor, e.pWall, e.pBack, e.localR)),
+          true,
+        );
         builder.endComponent();
-        scoopCompIdx++;
+      }
+    } else {
+      const visited = new Array<boolean>(numRuns).fill(false);
+      for (let rIdx = 0; rIdx < numRuns; rIdx++) {
+        if (!runSpecs[rIdx] || visited[rIdx]) continue;
+        const prevIdx = (rIdx - 1 + numRuns) % numRuns;
+        if (cornerBlend[prevIdx]) continue;
+
+        const entries: ScoopSliceEntry[] = [];
+        let curr = rIdx;
+        while (!visited[curr] && runSpecs[curr]) {
+          visited[curr] = true;
+          appendEntries(entries, buildRunEntries(curr));
+          if (!cornerBlend[curr]) break;
+          appendEntries(entries, buildCornerEntries(curr));
+          curr = (curr + 1) % numRuns;
+        }
+        if (entries.length >= 2) {
+          builder.beginComponent(scoopCompIdx === 0 ? 'floor_scoop' : `floor_scoop_${scoopCompIdx}`);
+          builder.addLoftedSlices3D(
+            entries.map((e) => buildSliceFromFloorWall(e.pFloor, e.pWall, e.pBack, e.localR)),
+            false,
+          );
+          builder.endComponent();
+          scoopCompIdx++;
+        }
       }
     }
   }
