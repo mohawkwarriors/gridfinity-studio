@@ -347,6 +347,10 @@ input:focus-visible,
 .floating-card {
   position: absolute;
   top: 78px;
+  bottom: 16px;
+  margin-top: auto;
+  margin-bottom: auto;
+  height: fit-content;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid #e6e0d6;
@@ -1610,9 +1614,12 @@ input:focus-visible,
   opacity: 0.72;
 }
 
-.studio-shell.has-workflow .floating-card {
-  top: 118px;
-  max-height: calc(100vh - 136px);
+@media (min-width: 821px) and (max-width: 1120px) {
+  .studio-shell.has-workflow .floating-card {
+    top: 118px;
+    bottom: 18px;
+    max-height: calc(100vh - 136px);
+  }
 }
 
 /* Baseplate & Drawer Setup Controls */
@@ -2385,9 +2392,13 @@ input:focus-visible,
   .studio-shell.has-workflow .floating-card {
     position: relative;
     top: auto;
+    bottom: auto;
     left: auto;
     right: auto;
+    margin-top: 0;
+    margin-bottom: 0;
     width: 100%;
+    height: auto;
     max-height: none;
   }
 
