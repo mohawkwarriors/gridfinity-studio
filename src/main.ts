@@ -2767,7 +2767,7 @@ class GridfinityStudioApp {
     const shapeLabel = describeBinShape(res.bin);
     const uLabel = `${resolveBinHeightU(res.bin)}U`;
     if (!res.placed) {
-      this.showToast(`Added ${shapeLabel} · ${uLabel} to Drawer — click Optimize or expand drawer to fit`);
+      this.showToast(`Added ${shapeLabel} · ${uLabel} to Drawer — expand drawer or resize to fit`);
     } else if (res.expandedDrawer) {
       this.showToast(`Added ${shapeLabel} · ${uLabel} (expanded drawer to ${res.nextCols}×${res.nextRows})`);
     } else {
@@ -2905,7 +2905,7 @@ class GridfinityStudioApp {
   }
 
   /**
-   * Step 1 Right Card: 2-Layer Stacked Drawer Planner (Bottom / Top switcher, 2D Grid, Autofill, Optimize).
+   * Step 2 Right Card: 2-Layer Stacked Drawer Planner (Layer 1 / Layer 2 switcher, 2D Grid, Autofill).
    */
   private renderRightDrawerPlanner(card: HTMLElement): void {
     const prevScroll = card.scrollTop;
@@ -2936,8 +2936,6 @@ class GridfinityStudioApp {
     const stackBannerHtml = this.renderStackIssueBanner();
     const hasBins = this.state.bins.length > 0;
     const selectedOnLayer = activeLayerBins.find((b) => b.id === this.state.selectedBinId) ?? null;
-    const selectedIdx = selectedOnLayer ? this.state.bins.findIndex((b) => b.id === selectedOnLayer.id) : -1;
-    const selectedIsLayer2 = Boolean(selectedOnLayer && selectedOnLayer.drawerLayer === 1);
 
     const stratLabels: Record<AutofillStrategy, string> = {
       balanced: 'Balanced',
@@ -2950,10 +2948,10 @@ class GridfinityStudioApp {
         <div class="row-between">
           <div class="pill-segmented layer-seg" role="group" aria-label="Drawer layer">
             <button id="btn-layer-0" type="button" class="${layer === 0 ? 'active' : ''}">
-              Layer 1 <small>${layer1Bins.length}</small>
+              Layer 1
             </button>
             <button id="btn-layer-1" type="button" class="${layer === 1 ? 'active' : ''}">
-              Layer 2 <small>${layer2Bins.length}</small>
+              Layer 2
             </button>
           </div>
           <div class="header-icon-actions" style="gap:4px;">
@@ -2988,45 +2986,24 @@ class GridfinityStudioApp {
         <p class="drawer-hint">
           ${
             layer === 0
-              ? 'Drag empty cells to draw · Click bin to configure on the left'
-              : 'Drag highlighted stackable cells to stack on Layer 2'
+              ? 'Drag empty cells to draw · Drag edges or corners to resize'
+              : 'Drag highlighted stackable cells to stack · Drag edges to resize'
           }
         </p>
 
         ${
           selectedOnLayer
             ? `
-          <div class="drawer-tray-bar" role="group" aria-label="Selected tray actions">
-            <div class="drawer-tray-row">
-              <div class="drawer-tray-id">
-                <span class="bin-dot" style="background:${selectedOnLayer.color}"></span>
-                <span class="drawer-tray-title">Tray ${selectedIdx + 1}/${this.state.bins.length}</span>
-                ${selectedIsLayer2 ? `<span class="layer-pill-tag">L2</span>` : ''}
-              </div>
-              <div class="header-icon-actions">
-                <button id="btn-prev-bin" type="button" class="mini-icon-btn" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Previous tray" aria-label="Previous tray">${ICONS.arrowLeft}</button>
-                <button id="btn-next-bin" type="button" class="mini-icon-btn" ${this.state.bins.length <= 1 ? 'disabled' : ''} title="Next tray" aria-label="Next tray">${ICONS.arrowRight}</button>
-                <button id="btn-rotate-shape" type="button" class="mini-icon-btn" title="Rotate 90° (R)" aria-label="Rotate tray 90 degrees">${ICONS.rotateCw}</button>
-                <button id="btn-dup-selected" type="button" class="mini-icon-btn" title="Duplicate tray (D)" aria-label="Duplicate tray">${ICONS.copy}</button>
-                <button id="btn-del-selected" type="button" class="mini-icon-btn danger" ${this.state.bins.length === 0 ? 'disabled' : ''} title="Delete tray (Del)" aria-label="Delete tray">${ICONS.trash}</button>
-              </div>
-            </div>
-            <div class="drawer-tray-copies">
-              <span class="adv-row-label">Print Copies</span>
-              <div class="stepper compact" role="group" aria-label="Print copies">
-                <button id="step-qty-dec" type="button" aria-label="Decrease print copies" ${selectedOnLayer.quantity <= 1 ? 'disabled' : ''}>−</button>
-                <span class="stepper-val">${selectedOnLayer.quantity}</span>
-                <button id="step-qty-inc" type="button" aria-label="Increase print copies" ${selectedOnLayer.quantity >= 20 ? 'disabled' : ''}>+</button>
-              </div>
-            </div>
-          </div>
+          <button id="btn-del-selected" type="button" class="quiet-outline-btn danger-outline full-w" title="Delete selected bin (Del)" aria-label="Delete selected bin">
+            ${ICONS.trash}<span>Delete Selected Bin</span>
+          </button>
         `
             : ''
         }
 
         ${
           unplacedActive > 0
-            ? `<div class="inline-note">${ICONS.alert}<span>${unplacedActive} tray${unplacedActive > 1 ? 's' : ''} outside drawer — click Optimize.</span></div>`
+            ? `<div class="inline-note">${ICONS.alert}<span>${unplacedActive} tray${unplacedActive > 1 ? 's' : ''} outside drawer — expand drawer or resize to fit.</span></div>`
             : ''
         }
 
@@ -3043,10 +3020,6 @@ class GridfinityStudioApp {
               </button>
             </div>
           </div>
-
-          <button id="btn-drawer-optimize" type="button" class="quiet-outline-btn" ${activeLayerBins.length === 0 ? 'disabled' : ''} title="Repack active layer tightly">
-            ${ICONS.optimize}<span>Optimize</span>
-          </button>
 
           <button id="btn-drawer-clear" type="button" class="quiet-outline-btn icon-only danger-outline" ${activeLayerBins.length === 0 ? 'disabled' : ''} title="${layer === 0 ? 'Clear all trays from drawer' : 'Clear Layer 2 trays'}" aria-label="${layer === 0 ? 'Clear drawer' : 'Clear Layer 2'}">
             ${ICONS.trash}
@@ -3067,16 +3040,6 @@ class GridfinityStudioApp {
                 : ''
             }
           </div>
-        `
-            : ''
-        }
-
-        ${
-          this.state.bins.length > 1
-            ? `
-          <button id="btn-apply-labels-all" type="button" class="quiet-outline-btn full-w">
-            ${ICONS.check} Apply Label Shelf to All Trays
-          </button>
         `
             : ''
         }
@@ -3106,17 +3069,7 @@ class GridfinityStudioApp {
     });
 
     if (selectedOnLayer) {
-      card.querySelector('#btn-prev-bin')?.addEventListener('click', () => this.cycleSelectedBin(-1));
-      card.querySelector('#btn-next-bin')?.addEventListener('click', () => this.cycleSelectedBin(1));
-      card.querySelector('#btn-rotate-shape')?.addEventListener('click', () => this.rotateActiveBinCW());
-      card.querySelector('#btn-dup-selected')?.addEventListener('click', () => this.duplicateBin(selectedOnLayer));
       card.querySelector('#btn-del-selected')?.addEventListener('click', () => this.deleteBin(selectedOnLayer.id));
-      card.querySelector('#step-qty-dec')?.addEventListener('click', () =>
-        this.mutateActiveBin((b) => (b.quantity = Math.max(1, b.quantity - 1)), 'Adjust copies'),
-      );
-      card.querySelector('#step-qty-inc')?.addEventListener('click', () =>
-        this.mutateActiveBin((b) => (b.quantity = Math.min(20, b.quantity + 1)), 'Adjust copies'),
-      );
     }
 
     card.querySelector('#btn-drawer-autofill')?.addEventListener('click', () => {
@@ -3142,26 +3095,9 @@ class GridfinityStudioApp {
       this.autofillMenuOpen = false;
       this.runDrawerAutofill(true);
     });
-    card.querySelector('#btn-drawer-optimize')?.addEventListener('click', () => {
-      this.autofillMenuOpen = false;
-      this.runDrawerOptimize();
-    });
     card.querySelector('#btn-drawer-clear')?.addEventListener('click', () => {
       this.autofillMenuOpen = false;
       this.clearActiveDrawerLayer();
-    });
-    card.querySelector('#btn-apply-labels-all')?.addEventListener('click', () => {
-      if (!hasBins) return;
-      this.recordUndo('Apply label shelf to all');
-      let applied = 0;
-      for (const b of this.state.bins) {
-        b.labelShelf = true;
-        const seg = resolveLabelShelfSegment(b);
-        if (!seg || !(clampNotchesForBin(b, b.notches)[seg.wall] && seg.unitLen >= 2)) applied++;
-      }
-      this.saveState();
-      this.renderUI(false);
-      this.showToast(`Applied label shelf to ${applied} tray${applied === 1 ? '' : 's'}`);
     });
     card.querySelector('#btn-back-plan')?.addEventListener('click', () => this.setWorkflowStep('plan'));
     card.querySelector('#btn-next-export')?.addEventListener('click', () => this.setWorkflowStep('export'));
@@ -3210,6 +3146,49 @@ class GridfinityStudioApp {
           this.saveState();
           this.renderUI(false);
           this.showToast(`Created ${shapeLabel} tray on Layer ${layer + 1}`);
+        },
+        onResizeBin: (binId, x, y, w, h, cells) => {
+          const bin = this.state.bins.find((b) => b.id === binId);
+          if (!bin) return;
+          const nextCells =
+            cells && cells.length > 0 && cells.length < w * h
+              ? cells.map(([cx, cy]): CellCoord => [cx, cy])
+              : undefined;
+          const prevCellsKey = bin.cells ? bin.cells.map(([cx, cy]) => `${cx},${cy}`).join(';') : '';
+          const nextCellsKey = nextCells ? nextCells.map(([cx, cy]) => `${cx},${cy}`).join(';') : '';
+          if (
+            bin.drawerX === x &&
+            bin.drawerY === y &&
+            bin.gridX === w &&
+            bin.gridY === h &&
+            prevCellsKey === nextCellsKey
+          ) {
+            return;
+          }
+
+          this.recordUndo('Resize tray');
+          bin.drawerX = x;
+          bin.drawerY = y;
+          bin.gridX = w;
+          bin.gridY = h;
+          bin.cells = nextCells;
+          bin.notches = clampNotchesForBin(bin, bin.notches);
+          if (bin.labelSegmentKey) {
+            const validKeys = new Set(getBinPerimeterRuns(bin).map((r) => r.key));
+            if (!validKeys.has(bin.labelSegmentKey)) {
+              bin.labelSegmentKey = undefined;
+            }
+          }
+          this.reconcileLabelWithNotches(bin);
+          const isAutoName =
+            /^\d+×\d+(\s+(Bin|Tray|Storage|Parts|Full|Half))?$/i.test(bin.name.trim()) ||
+            /^(L|T|U|\+|Custom|[0-9]+u)\b.*\b(Bin|Tray)$/i.test(bin.name.trim());
+          if (isAutoName) {
+            bin.name = `${describeBinShape(bin)} Tray`;
+          }
+          this.packCacheKey = '';
+          this.saveState();
+          this.renderUI(false);
         },
       },
       {
@@ -3355,17 +3334,6 @@ class GridfinityStudioApp {
     });
 
     card.scrollTop = prevScroll;
-  }
-
-  private cycleSelectedBin(delta: number): void {
-    if (this.state.bins.length <= 1) return;
-    const idx = this.state.bins.findIndex((b) => b.id === this.state.selectedBinId);
-    const nextIdx = (idx + delta + this.state.bins.length) % this.state.bins.length;
-    const next = this.state.bins[nextIdx];
-    this.state.selectedBinId = next.id;
-    this.state.activeLayer = next.drawerLayer ?? 0;
-    this.saveState();
-    this.renderUI(this.focusSelectedBin);
   }
 
   private applyDrawerDimensions(widthMm: number, depthMm: number, heightMm: number | null): void {
@@ -3541,39 +3509,6 @@ class GridfinityStudioApp {
         ? `Filled Layer ${layer + 1} with ${res.addedCount} trays`
         : `Added ${res.addedCount} tray${res.addedCount === 1 ? '' : 's'} to Layer ${layer + 1}`,
     );
-  }
-
-  private runDrawerOptimize(): void {
-    const layer = this.state.activeLayer;
-    const otherLayerBins = getLayerBins(this.state.bins, layer === 0 ? 1 : 0);
-    const activeLayerBins = getLayerBins(this.state.bins, layer);
-    if (activeLayerBins.length === 0) {
-      this.showToast(`No trays on Layer ${layer + 1} to optimize`);
-      return;
-    }
-
-    let supportZMap: Map<string, number> | undefined;
-    if (layer === 1) {
-      supportZMap = new Map<string, number>();
-      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows);
-      for (const [k, info] of sup) {
-        if (info.canStack) supportZMap.set(k, info.stackZ);
-      }
-    }
-
-    this.recordUndo(`Optimize Layer ${layer + 1}`);
-    const res = optimizeDrawerLayout(activeLayerBins, this.state.drawerCols, this.state.drawerRows, supportZMap);
-    this.state.bins = layer === 0 ? [...res.bins, ...otherLayerBins] : [...otherLayerBins, ...res.bins];
-    this.packCacheKey = '';
-    this.saveState();
-    this.renderUI(false);
-
-    const pct = Math.round((res.filledCells / Math.max(1, res.totalCells)) * 100);
-    if (res.unplacedCount > 0) {
-      this.showToast(`Packed ${res.placedCount} trays on Layer ${layer + 1} (${pct}%) · ${res.unplacedCount} didn't fit`);
-    } else {
-      this.showToast(`Optimized ${res.placedCount} trays on Layer ${layer + 1} (${pct}% used)`);
-    }
   }
 
   private renderViewport(refitCamera: boolean, pack: ProjectPackResult): void {
@@ -3882,7 +3817,7 @@ class GridfinityStudioApp {
           } else {
             b.drawerX = null;
             b.drawerY = null;
-            notice = `${nextX}×${nextY} tray no longer fits on Layer ${layer + 1} — click Optimize`;
+            notice = `${nextX}×${nextY} tray no longer fits on Layer ${layer + 1} — expand drawer or resize`;
           }
         }
       }
@@ -3931,7 +3866,7 @@ class GridfinityStudioApp {
           rotated.cells,
         );
         if (!open) {
-          this.showToast(`Not enough free space on Layer ${layer + 1} to rotate — try Optimize`);
+          this.showToast(`Not enough free space on Layer ${layer + 1} to rotate`);
           return;
         }
         nextX = open.x;
@@ -4058,7 +3993,7 @@ class GridfinityStudioApp {
     this.showToast(
       slot
         ? `Duplicated ${describeBinShape(bin)} tray`
-        : `Duplicated ${describeBinShape(bin)} (no free Layer ${layer + 1} slot — click Optimize)`,
+        : `Duplicated ${describeBinShape(bin)} (no free Layer ${layer + 1} slot)`,
     );
   }
 

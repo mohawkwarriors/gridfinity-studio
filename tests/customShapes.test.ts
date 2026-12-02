@@ -3,6 +3,7 @@ import { createDefaultBin } from '../src/core/constants';
 import { autofillDrawerGrid, optimizeDrawerLayout } from '../src/core/drawerOptimizer';
 import { generateBinMesh } from '../src/core/geometry';
 import { validateMesh } from '../src/core/meshValidator';
+import { getCellSupportMap } from '../src/core/layerUtils';
 import {
   classifyCustomShapeKind,
   describeBinShape,
@@ -12,7 +13,11 @@ import {
 import { sanitizeProjectState } from '../src/core/stateSanitizer';
 import { buildBinFilename } from '../src/core/stlExporter';
 import type { CellCoord } from '../src/core/types';
-import { findOpenDrawerSlot, isDrawerCellsFree } from '../src/ui/drawerGrid';
+import {
+  computeResizedBinShape,
+  findOpenDrawerSlot,
+  isDrawerCellsFree,
+} from '../src/ui/drawerGrid';
 import {
   getCenteredSingleOrigin,
   toggleSingleShapeCell,
@@ -286,5 +291,108 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
       const { mesh } = generateBinMesh(bin);
       expect(validateMesh(mesh).isWatertight, shape.title).toBe(true);
     }
+  });
+
+  it('resizes rectangular and custom bins in-place on the drawer grid with collision and Layer 2 guards', () => {
+    const rect = createDefaultBin({
+      id: 'rect-1',
+      gridX: 2,
+      gridY: 2,
+      drawerX: 1,
+      drawerY: 1,
+      drawerLayer: 0,
+    });
+    const obstacle = createDefaultBin({
+      id: 'obs-1',
+      gridX: 1,
+      gridY: 2,
+      drawerX: 4,
+      drawerY: 1,
+      drawerLayer: 0,
+    });
+    const layerBins = [rect, obstacle];
+
+    // Drag East handle right by +3 -> stops at obstacle at x=4 -> 3x2 at (1,1)
+    const eastRes = computeResizedBinShape(rect, 'e', 3, 0, layerBins, 6, 4, 0);
+    expect(eastRes).toMatchObject({ drawerX: 1, drawerY: 1, gridX: 3, gridY: 2, cells: undefined });
+
+    // Drag West handle left by -1 -> shifts drawerX to 0, grows to 3x2
+    const westRes = computeResizedBinShape(rect, 'w', -1, 0, layerBins, 6, 4, 0);
+    expect(westRes).toMatchObject({ drawerX: 0, drawerY: 1, gridX: 3, gridY: 2, cells: undefined });
+
+    // Drag South-West corner inward (+1, +1) -> shrinks to 1x1 at (2,2)
+    const shrinkRes = computeResizedBinShape(rect, 'sw', 1, 1, layerBins, 6, 4, 0);
+    expect(shrinkRes).toMatchObject({ drawerX: 2, drawerY: 2, gridX: 1, gridY: 1, cells: undefined });
+
+    // Custom L-shape stretches South-East while preserving L cutout, and collapses cleanly to rect when trimmed
+    const lBin = createDefaultBin({
+      id: 'l-1',
+      gridX: 3,
+      gridY: 3,
+      cells: [
+        [0, 0], [1, 0],
+        [0, 1], [1, 1], [2, 1],
+        [0, 2], [1, 2], [2, 2],
+      ],
+      drawerX: 1,
+      drawerY: 1,
+      drawerLayer: 0,
+    });
+    const lGrowEast = computeResizedBinShape(lBin, 'e', 1, 0, [lBin], 6, 5, 0);
+    expect(lGrowEast?.gridX).toBe(4);
+    expect(lGrowEast?.gridY).toBe(3);
+    expect(lGrowEast?.cells).toHaveLength(10);
+
+    const lTrimEast = computeResizedBinShape(lBin, 'e', -1, 0, [lBin], 6, 5, 0);
+    expect(lTrimEast).toMatchObject({ drawerX: 1, drawerY: 1, gridX: 2, gridY: 3, cells: undefined });
+
+    // Layer 2 resizing respects stackable Layer 1 support and allows shrinking an unsupported L2 bin onto valid cells
+    const l1Stackable = createDefaultBin({
+      id: 'l1-ok',
+      gridX: 2,
+      gridY: 2,
+      heightPreset: 'half',
+      stackable: true,
+      drawerX: 0,
+      drawerY: 0,
+      drawerLayer: 0,
+    });
+    const l1Blocked = createDefaultBin({
+      id: 'l1-no',
+      gridX: 2,
+      gridY: 2,
+      heightPreset: 'full',
+      stackable: false,
+      drawerX: 2,
+      drawerY: 0,
+      drawerLayer: 0,
+    });
+    const l2Bin = createDefaultBin({
+      id: 'l2-1',
+      gridX: 1,
+      gridY: 2,
+      heightPreset: 'half',
+      drawerX: 0,
+      drawerY: 0,
+      drawerLayer: 1,
+    });
+    const supMap = getCellSupportMap([l1Stackable, l1Blocked], 4, 2);
+
+    // Growing L2 East by +3 stops at x=1 (2x2) because x=2 is full-height non-stackable
+    const l2Grow = computeResizedBinShape(l2Bin, 'e', 3, 0, [l2Bin], 4, 2, 1, supMap);
+    expect(l2Grow).toMatchObject({ drawerX: 0, drawerY: 0, gridX: 2, gridY: 2, cells: undefined });
+
+    // Orphaned/overhanging L2 bin spanning x=0..2 shrinks cleanly back onto x=0..1
+    const overhangingL2 = createDefaultBin({
+      id: 'l2-over',
+      gridX: 3,
+      gridY: 2,
+      heightPreset: 'half',
+      drawerX: 0,
+      drawerY: 0,
+      drawerLayer: 1,
+    });
+    const l2FixShrink = computeResizedBinShape(overhangingL2, 'e', -1, 0, [overhangingL2], 4, 2, 1, supMap);
+    expect(l2FixShrink).toMatchObject({ drawerX: 0, drawerY: 0, gridX: 2, gridY: 2, cells: undefined });
   });
 });

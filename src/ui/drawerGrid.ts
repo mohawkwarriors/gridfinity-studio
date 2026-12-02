@@ -9,16 +9,43 @@ import {
   getBinCells,
   getBinOccupiedDrawerCells,
   isBinInsideDrawer,
+  isConnected4,
   isCustomShapeBin,
   normalizeShapeCells,
   pickLabelInscribedRect,
 } from '../core/shapeUtils';
 import type { BinConfig, CellCoord, DrawerLayer } from '../core/types';
 
+export type ResizeHandle = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+
+export interface GridBox {
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+}
+
+export interface ResizedBinResult {
+  drawerX: number;
+  drawerY: number;
+  gridX: number;
+  gridY: number;
+  cells?: CellCoord[];
+  absCells: CellCoord[];
+}
+
 export interface DrawerGridCallbacks {
   onSelectBin: (binId: string) => void;
   onEditBin?: (binId: string) => void;
   onCreateShapeAt: (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    cells?: CellCoord[],
+  ) => void;
+  onResizeBin?: (
+    binId: string,
     x: number,
     y: number,
     w: number,
@@ -167,9 +194,180 @@ function orthogonalSteps(x0: number, y0: number, x1: number, y1: number): CellCo
   return steps;
 }
 
+function roundSymmetric(val: number): number {
+  return val >= 0 ? Math.round(val) : -Math.round(-val);
+}
+
+/**
+ * Computes the largest valid resized shape when dragging one of a bin's 8 edge/corner handles
+ * by `(dxCells, dyCells)` grid units, stepping smoothly up to drawer bounds, 7×7 limits,
+ * neighboring bin collisions, and Layer 2 uniform stackable support.
+ */
+export function computeResizedBinShape(
+  bin: BinConfig,
+  handle: ResizeHandle,
+  dxCells: number,
+  dyCells: number,
+  layerBins: BinConfig[],
+  cols: number,
+  rows: number,
+  activeLayer: DrawerLayer = 0,
+  supportMap: Map<string, CellSupportInfo> | null = null,
+): ResizedBinResult | null {
+  if (bin.drawerX === null || bin.drawerY === null) return null;
+
+  const origBox: GridBox = {
+    left: bin.drawerX,
+    right: bin.drawerX + bin.gridX - 1,
+    bottom: bin.drawerY,
+    top: bin.drawerY + bin.gridY - 1,
+  };
+
+  const hasE = handle.includes('e');
+  const hasW = handle.includes('w');
+  const hasN = handle.includes('n');
+  const hasS = handle.includes('s');
+
+  const targetRight = hasE
+    ? Math.max(origBox.left, Math.min(cols - 1, origBox.left + 6, origBox.right + dxCells))
+    : origBox.right;
+  const targetLeft = hasW
+    ? Math.min(origBox.right, Math.max(0, origBox.right - 6, origBox.left + dxCells))
+    : origBox.left;
+  const targetTop = hasN
+    ? Math.max(origBox.bottom, Math.min(rows - 1, origBox.bottom + 6, origBox.top + dyCells))
+    : origBox.top;
+  const targetBottom = hasS
+    ? Math.min(origBox.top, Math.max(0, origBox.top - 6, origBox.bottom + dyCells))
+    : origBox.bottom;
+
+  const isCustom = isCustomShapeBin(bin);
+  const origSet = isCustom
+    ? new Set(getBinOccupiedDrawerCells(bin).map(([x, y]) => cellKey(x, y)))
+    : null;
+
+  const buildCellsForBox = (box: GridBox): CellCoord[] | null => {
+    if (
+      box.left < 0 ||
+      box.right >= cols ||
+      box.bottom < 0 ||
+      box.top >= rows ||
+      box.left > box.right ||
+      box.bottom > box.top
+    ) {
+      return null;
+    }
+    if (box.right - box.left + 1 > 7 || box.top - box.bottom + 1 > 7) return null;
+
+    const absCells: CellCoord[] = [];
+    for (let y = box.bottom; y <= box.top; y++) {
+      for (let x = box.left; x <= box.right; x++) {
+        if (!origSet) {
+          absCells.push([x, y]);
+        } else {
+          const sx = Math.max(origBox.left, Math.min(origBox.right, x));
+          const sy = Math.max(origBox.bottom, Math.min(origBox.top, y));
+          if (origSet.has(cellKey(sx, sy))) {
+            absCells.push([x, y]);
+          }
+        }
+      }
+    }
+    if (absCells.length === 0 || !isConnected4(absCells)) return null;
+    return absCells;
+  };
+
+  const buildValidResultForBox = (box: GridBox): ResizedBinResult | null => {
+    const absCells = buildCellsForBox(box);
+    if (!absCells) return null;
+    const norm = normalizeShapeCells(absCells);
+    if (norm.gridX > 7 || norm.gridY > 7) return null;
+    if (!isDrawerCellsFree(layerBins, cols, rows, absCells, bin.id, activeLayer)) return null;
+    if (activeLayer === 1 && supportMap) {
+      let expectedZ: number | null = null;
+      for (const [cx, cy] of absCells) {
+        const sup = supportMap.get(cellKey(cx, cy));
+        if (!sup || !sup.canStack) return null;
+        if (expectedZ === null) expectedZ = sup.stackZ;
+        else if (Math.abs(sup.stackZ - expectedZ) > 0.05) return null;
+      }
+      if (expectedZ === null) return null;
+    }
+    const resultCustom = norm.cells.length < norm.gridX * norm.gridY;
+    return {
+      drawerX: norm.minX,
+      drawerY: norm.minY,
+      gridX: norm.gridX,
+      gridY: norm.gridY,
+      cells: resultCustom ? norm.cells : undefined,
+      absCells,
+    };
+  };
+
+  const cur: GridBox = { ...origBox };
+  let bestValid: ResizedBinResult | null = buildValidResultForBox(cur);
+  let xBlocked = false;
+  let yBlocked = false;
+
+  while (
+    (!xBlocked && (cur.left !== targetLeft || cur.right !== targetRight)) ||
+    (!yBlocked && (cur.bottom !== targetBottom || cur.top !== targetTop))
+  ) {
+    let progressed = false;
+
+    if (!xBlocked && (cur.left !== targetLeft || cur.right !== targetRight)) {
+      const nextLeft =
+        cur.left !== targetLeft ? cur.left + Math.sign(targetLeft - cur.left) : cur.left;
+      const nextRight =
+        cur.right !== targetRight ? cur.right + Math.sign(targetRight - cur.right) : cur.right;
+      const cand: GridBox = { ...cur, left: nextLeft, right: nextRight };
+      const isShrinkX = nextLeft > cur.left || nextRight < cur.right;
+      const res = buildValidResultForBox(cand);
+      if (res) {
+        cur.left = cand.left;
+        cur.right = cand.right;
+        bestValid = res;
+        progressed = true;
+      } else if (isShrinkX && cand.left <= cand.right && buildCellsForBox(cand)) {
+        cur.left = cand.left;
+        cur.right = cand.right;
+        progressed = true;
+      } else {
+        xBlocked = true;
+      }
+    }
+
+    if (!yBlocked && (cur.bottom !== targetBottom || cur.top !== targetTop)) {
+      const nextBottom =
+        cur.bottom !== targetBottom ? cur.bottom + Math.sign(targetBottom - cur.bottom) : cur.bottom;
+      const nextTop =
+        cur.top !== targetTop ? cur.top + Math.sign(targetTop - cur.top) : cur.top;
+      const cand: GridBox = { ...cur, bottom: nextBottom, top: nextTop };
+      const isShrinkY = nextBottom > cur.bottom || nextTop < cur.top;
+      const res = buildValidResultForBox(cand);
+      if (res) {
+        cur.bottom = cand.bottom;
+        cur.top = cand.top;
+        bestValid = res;
+        progressed = true;
+      } else if (isShrinkY && cand.bottom <= cand.top && buildCellsForBox(cand)) {
+        cur.bottom = cand.bottom;
+        cur.top = cand.top;
+        progressed = true;
+      } else {
+        yBlocked = true;
+      }
+    }
+
+    if (!progressed) break;
+  }
+
+  return bestValid;
+}
+
 /**
  * Renders an interactive 2D Gridfinity drawer layout supporting 2-layer stacked planning,
- * click-and-drag freeform polyomino painting (L/T/U/Z/+), and uniform bin labels.
+ * click-and-drag freeform polyomino painting (L/T/U/Z/+), in-place bin resizing, and uniform bin labels.
  */
 export function renderDrawerGrid(
   container: HTMLElement,
@@ -202,8 +400,8 @@ export function renderDrawerGrid(
 
   const occupiedSet = buildOccupiedSet(layerBins, cols, rows);
 
-  const isCellsValidForActiveLayer = (cells: CellCoord[]): boolean => {
-    if (!isDrawerCellsFree(layerBins, cols, rows, cells)) return false;
+  const isCellsValidForActiveLayer = (cells: CellCoord[], ignoreBinId?: string): boolean => {
+    if (!isDrawerCellsFree(layerBins, cols, rows, cells, ignoreBinId, activeLayer)) return false;
     if (activeLayer === 0 || !supportMap) return true;
     let expectedZ: number | null = null;
     for (const [cx, cy] of cells) {
@@ -215,8 +413,22 @@ export function renderDrawerGrid(
     return expectedZ !== null;
   };
 
-  // Drag-to-paint state
+  // Drag-to-paint, handle-resize, and extend-drag state
   let isDrawing = false;
+  let isResizingHandle = false;
+  let resizeBin: BinConfig | null = null;
+  let resizeHandleKind: ResizeHandle | null = null;
+  let resizeStartX = 0;
+  let resizeStartY = 0;
+  let resizeLastResult: ResizedBinResult | null = null;
+
+  let extendPending: { bin: BinConfig; startCell: { x: number; y: number }; pointerId: number } | null = null;
+  let isExtending = false;
+  let extendBin: BinConfig | null = null;
+  let extendBaseOccupied: Set<string> | null = null;
+  let extendAdded = false;
+  let suppressNextClick = false;
+
   let activePointerId: number | null = null;
   let strokeCells: CellCoord[] = [];
   let strokeSet = new Set<string>();
@@ -227,6 +439,8 @@ export function renderDrawerGrid(
   const clearPreviewNodes = () => {
     for (const node of previewNodes) node.remove();
     previewNodes = [];
+    board.querySelectorAll('.is-resizing').forEach((el) => el.classList.remove('is-resizing'));
+    board.classList.remove('resizing-active');
   };
 
   const pointerToCell = (clientX: number, clientY: number): { x: number; y: number } => {
@@ -242,13 +456,19 @@ export function renderDrawerGrid(
     return { x, y };
   };
 
-  const renderStrokePreview = () => {
+  const renderCellsPreview = (rawCells: CellCoord[], dimBinId?: string) => {
     clearPreviewNodes();
-    if (!isDrawing || strokeCells.length === 0) return;
+    if (rawCells.length === 0) return;
 
-    const previewCells = fillInteriorHoles(strokeCells);
-    const previewSet = new Set(previewCells.map(([x, y]) => cellKey(x, y)));
-    const norm = normalizeShapeCells(previewCells);
+    if (dimBinId) {
+      board.classList.add('resizing-active');
+      board.querySelectorAll<HTMLElement>('[data-bin-id]').forEach((el) => {
+        if (el.dataset.binId === dimBinId) el.classList.add('is-resizing');
+      });
+    }
+
+    const previewSet = new Set(rawCells.map(([x, y]) => cellKey(x, y)));
+    const norm = normalizeShapeCells(rawCells);
     const isCustom = norm.cells.length < norm.gridX * norm.gridY;
     const previewLabel = describeBinShape({
       gridX: norm.gridX,
@@ -257,7 +477,7 @@ export function renderDrawerGrid(
     });
     const previewRect = pickLabelInscribedRect(norm.cells);
 
-    for (const [cx, cy] of previewCells) {
+    for (const [cx, cy] of rawCells) {
       const el = document.createElement('div');
       el.className = 'drawer-drag-cell';
       if (previewSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
@@ -280,6 +500,15 @@ export function renderDrawerGrid(
     previewOverlay.appendChild(span);
     board.appendChild(previewOverlay);
     previewNodes.push(previewOverlay);
+  };
+
+  const renderStrokePreview = () => {
+    if (!isDrawing || strokeCells.length === 0) {
+      clearPreviewNodes();
+      return;
+    }
+    const previewCells = fillInteriorHoles(strokeCells);
+    renderCellsPreview(previewCells);
   };
 
   const canAppendPaintCell = (x: number, y: number): boolean => {
@@ -314,8 +543,49 @@ export function renderDrawerGrid(
     );
   };
 
+  const canAppendExtendCell = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= cols || y >= rows) return false;
+    const k = cellKey(x, y);
+    if (extendBaseOccupied && extendBaseOccupied.has(k)) return false;
+    if (strokeSet.has(k)) return true;
+
+    if (activeLayer === 1 && supportMap) {
+      const sup = supportMap.get(k);
+      if (!sup || !sup.canStack) return false;
+      if (strokeAnchorZ !== null && Math.abs(sup.stackZ - strokeAnchorZ) > 0.05) return false;
+    }
+
+    let minX = x;
+    let maxX = x;
+    let minY = y;
+    let maxY = y;
+    for (const [sx, sy] of strokeCells) {
+      if (sx < minX) minX = sx;
+      if (sx > maxX) maxX = sx;
+      if (sy < minY) minY = sy;
+      if (sy > maxY) maxY = sy;
+    }
+    if (maxX - minX + 1 > 7 || maxY - minY + 1 > 7) return false;
+
+    return (
+      strokeSet.has(cellKey(x + 1, y)) ||
+      strokeSet.has(cellKey(x - 1, y)) ||
+      strokeSet.has(cellKey(x, y + 1)) ||
+      strokeSet.has(cellKey(x, y - 1))
+    );
+  };
+
   const cancelDrag = () => {
     isDrawing = false;
+    isResizingHandle = false;
+    resizeBin = null;
+    resizeHandleKind = null;
+    resizeLastResult = null;
+    extendPending = null;
+    isExtending = false;
+    extendBin = null;
+    extendBaseOccupied = null;
+    extendAdded = false;
     activePointerId = null;
     strokeCells = [];
     strokeSet.clear();
@@ -325,6 +595,54 @@ export function renderDrawerGrid(
   };
 
   const finishDrag = () => {
+    if (isResizingHandle) {
+      const targetBin = resizeBin;
+      const res = resizeLastResult;
+      cancelDrag();
+      if (targetBin && res && callbacks.onResizeBin) {
+        callbacks.onResizeBin(
+          targetBin.id,
+          res.drawerX,
+          res.drawerY,
+          res.gridX,
+          res.gridY,
+          res.cells,
+        );
+      }
+      return;
+    }
+
+    if (isExtending) {
+      const targetBin = extendBin;
+      const didAdd = extendAdded;
+      const raw = strokeCells.slice();
+      cancelDrag();
+      if (!targetBin || !didAdd || !callbacks.onResizeBin) return;
+      suppressNextClick = true;
+
+      const filled = fillInteriorHoles(raw);
+      const useCells = isCellsValidForActiveLayer(filled, targetBin.id) ? filled : raw;
+      if (!isCellsValidForActiveLayer(useCells, targetBin.id)) return;
+
+      const norm = normalizeShapeCells(useCells);
+      if (norm.gridX > 7 || norm.gridY > 7) return;
+      const isCustom = norm.cells.length < norm.gridX * norm.gridY;
+      callbacks.onResizeBin(
+        targetBin.id,
+        norm.minX,
+        norm.minY,
+        norm.gridX,
+        norm.gridY,
+        isCustom ? norm.cells : undefined,
+      );
+      return;
+    }
+
+    if (extendPending) {
+      cancelDrag();
+      return;
+    }
+
     if (!isDrawing || strokeCells.length === 0) {
       cancelDrag();
       return;
@@ -397,7 +715,53 @@ export function renderDrawerGrid(
 
   board.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('.drawer-bin-tile, .drawer-bin-cell')) return;
+    suppressNextClick = false;
+    const targetEl = e.target as HTMLElement;
+
+    // 1. Check resize handles on the selected bin
+    const handleEl = targetEl.closest<HTMLElement>('.resize-handle');
+    if (handleEl && callbacks.onResizeBin) {
+      const binId = handleEl.dataset.binId;
+      const handle = handleEl.dataset.resizeHandle as ResizeHandle | undefined;
+      const targetBin = layerBins.find((b) => b.id === binId);
+      if (targetBin && handle && isBinInsideDrawer(targetBin, cols, rows)) {
+        e.preventDefault();
+        e.stopPropagation();
+        activePointerId = e.pointerId;
+        try {
+          board.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic events without active pointers
+        }
+        isResizingHandle = true;
+        resizeBin = targetBin;
+        resizeHandleKind = handle;
+        resizeStartX = e.clientX;
+        resizeStartY = e.clientY;
+        resizeLastResult = null;
+        return;
+      }
+    }
+
+    // 2. Check dragging out of an already-selected bin to extend it into adjacent empty cells
+    const binEl = targetEl.closest<HTMLElement>('.drawer-bin-tile, .drawer-bin-cell');
+    if (binEl) {
+      const binId = binEl.dataset.binId;
+      if (binId && binId === selectedBinId && callbacks.onResizeBin) {
+        const targetBin = layerBins.find((b) => b.id === binId);
+        if (targetBin && isBinInsideDrawer(targetBin, cols, rows)) {
+          extendPending = {
+            bin: targetBin,
+            startCell: pointerToCell(e.clientX, e.clientY),
+            pointerId: e.pointerId,
+          };
+          activePointerId = e.pointerId;
+        }
+      }
+      return;
+    }
+
+    // 3. Draw a new bin starting on an empty cell
     const startCell = pointerToCell(e.clientX, e.clientY);
     const k = cellKey(startCell.x, startCell.y);
     if (occupiedSet.has(k)) return;
@@ -423,7 +787,139 @@ export function renderDrawerGrid(
   });
 
   board.addEventListener('pointermove', (e) => {
-    if (!isDrawing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+
+    if (isResizingHandle && resizeBin && resizeHandleKind) {
+      const rect = board.getBoundingClientRect();
+      const pad = isDense ? 4 : 5;
+      const cellW = Math.max(8, (rect.width - pad * 2) / cols);
+      const cellH = Math.max(8, (rect.height - pad * 2) / rows);
+      const dxCells = roundSymmetric((e.clientX - resizeStartX) / cellW);
+      const dyCells = roundSymmetric(-(e.clientY - resizeStartY) / cellH);
+
+      const res = computeResizedBinShape(
+        resizeBin,
+        resizeHandleKind,
+        dxCells,
+        dyCells,
+        layerBins,
+        cols,
+        rows,
+        activeLayer,
+        supportMap,
+      );
+
+      if (!res) {
+        resizeLastResult = null;
+        clearPreviewNodes();
+        return;
+      }
+
+      const sameAsOrig =
+        res.drawerX === resizeBin.drawerX &&
+        res.drawerY === resizeBin.drawerY &&
+        res.gridX === resizeBin.gridX &&
+        res.gridY === resizeBin.gridY &&
+        Boolean(res.cells) === isCustomShapeBin(resizeBin) &&
+        (!res.cells ||
+          JSON.stringify(res.cells) === JSON.stringify(getBinCells(resizeBin)));
+
+      if (sameAsOrig) {
+        resizeLastResult = null;
+        clearPreviewNodes();
+        return;
+      }
+
+      resizeLastResult = res;
+      renderCellsPreview(res.absCells, resizeBin.id);
+      return;
+    }
+
+    if (extendPending) {
+      const cell = pointerToCell(e.clientX, e.clientY);
+      if (cell.x === extendPending.startCell.x && cell.y === extendPending.startCell.y) {
+        return;
+      }
+      const b = extendPending.bin;
+      const startCell = extendPending.startCell;
+      const origCells = getBinOccupiedDrawerCells(b);
+      extendPending = null;
+      isExtending = true;
+      extendBin = b;
+      extendBaseOccupied = buildOccupiedSet(layerBins, cols, rows, b.id, activeLayer);
+      extendAdded = false;
+      strokeCells = origCells.map(([cx, cy]): CellCoord => [cx, cy]);
+      strokeSet = new Set(origCells.map(([cx, cy]) => cellKey(cx, cy)));
+      if (activeLayer === 1 && supportMap && origCells.length > 0) {
+        const sup = supportMap.get(cellKey(origCells[0][0], origCells[0][1]));
+        strokeAnchorZ = sup?.stackZ ?? null;
+      } else {
+        strokeAnchorZ = null;
+      }
+      lastPaintCell = startCell;
+
+      try {
+        board.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic events without active pointers
+      }
+
+      const initSteps = orthogonalSteps(startCell.x, startCell.y, cell.x, cell.y);
+      for (const [sx, sy] of initSteps) {
+        const k = cellKey(sx, sy);
+        if (strokeSet.has(k)) {
+          lastPaintCell = { x: sx, y: sy };
+          continue;
+        }
+        if (canAppendExtendCell(sx, sy)) {
+          strokeCells.push([sx, sy]);
+          strokeSet.add(k);
+          extendAdded = true;
+          lastPaintCell = { x: sx, y: sy };
+        } else {
+          break;
+        }
+      }
+      if (extendAdded) {
+        const filled = fillInteriorHoles(strokeCells);
+        const useCells = isCellsValidForActiveLayer(filled, b.id) ? filled : strokeCells;
+        renderCellsPreview(useCells, b.id);
+      }
+      return;
+    }
+
+    if (isExtending && extendBin) {
+      if (!lastPaintCell) return;
+      const cell = pointerToCell(e.clientX, e.clientY);
+      if (cell.x === lastPaintCell.x && cell.y === lastPaintCell.y) return;
+
+      const steps = orthogonalSteps(lastPaintCell.x, lastPaintCell.y, cell.x, cell.y);
+      let changed = false;
+      for (const [sx, sy] of steps) {
+        const k = cellKey(sx, sy);
+        if (strokeSet.has(k)) {
+          lastPaintCell = { x: sx, y: sy };
+          continue;
+        }
+        if (canAppendExtendCell(sx, sy)) {
+          strokeCells.push([sx, sy]);
+          strokeSet.add(k);
+          lastPaintCell = { x: sx, y: sy };
+          extendAdded = true;
+          changed = true;
+        } else {
+          break;
+        }
+      }
+      if (changed) {
+        const filled = fillInteriorHoles(strokeCells);
+        const useCells = isCellsValidForActiveLayer(filled, extendBin.id) ? filled : strokeCells;
+        renderCellsPreview(useCells, extendBin.id);
+      }
+      return;
+    }
+
+    if (!isDrawing) return;
     if (!lastPaintCell) return;
     const cell = pointerToCell(e.clientX, e.clientY);
     if (cell.x === lastPaintCell.x && cell.y === lastPaintCell.y) return;
@@ -451,7 +947,8 @@ export function renderDrawerGrid(
   });
 
   board.addEventListener('pointerup', (e) => {
-    if (!isDrawing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    if (!isDrawing && !isResizingHandle && !isExtending && !extendPending) return;
     finishDrag();
   });
 
@@ -504,6 +1001,10 @@ export function renderDrawerGrid(
 
       item.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
         callbacks.onSelectBin(bin.id);
       });
       item.addEventListener('dblclick', (e) => {
@@ -556,6 +1057,10 @@ export function renderDrawerGrid(
 
         piece.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (suppressNextClick) {
+            suppressNextClick = false;
+            return;
+          }
           callbacks.onSelectBin(bin.id);
         });
         piece.addEventListener('dblclick', (e) => {
@@ -575,6 +1080,7 @@ export function renderDrawerGrid(
 
       const labelOverlay = document.createElement('div');
       labelOverlay.className = 'shape-label-overlay';
+      labelOverlay.dataset.binId = bin.id;
       labelOverlay.style.gridColumn = `${dx + labelRect.x + 1} / span ${labelRect.w}`;
       labelOverlay.style.gridRow = `${rows - (dy + labelRect.y + labelRect.h) + 1} / span ${labelRect.h}`;
       labelOverlay.innerHTML = `
@@ -584,6 +1090,36 @@ export function renderDrawerGrid(
         <span class="tile-meta">${hTag}${bin.quantity > 1 ? ` ×${bin.quantity}` : ''}</span>
       `;
       board.appendChild(labelOverlay);
+    }
+
+    // Render 8-way resize handles around the selected bin's bounding box
+    if (bin.id === selectedBinId && callbacks.onResizeBin) {
+      const resizeFrame = document.createElement('div');
+      resizeFrame.className = 'drawer-resize-frame';
+      resizeFrame.dataset.binId = bin.id;
+      resizeFrame.style.gridColumn = `${dx + 1} / span ${bin.gridX}`;
+      resizeFrame.style.gridRow = `${rows - (dy + bin.gridY) + 1} / span ${bin.gridY}`;
+
+      const handles: Array<{ dir: ResizeHandle; label: string }> = [
+        { dir: 'n', label: 'Resize top edge' },
+        { dir: 's', label: 'Resize bottom edge' },
+        { dir: 'e', label: 'Resize right edge' },
+        { dir: 'w', label: 'Resize left edge' },
+        { dir: 'nw', label: 'Resize top-left corner' },
+        { dir: 'ne', label: 'Resize top-right corner' },
+        { dir: 'sw', label: 'Resize bottom-left corner' },
+        { dir: 'se', label: 'Resize bottom-right corner' },
+      ];
+      for (const h of handles) {
+        const handleEl = document.createElement('div');
+        handleEl.className = `resize-handle handle-${h.dir}`;
+        handleEl.dataset.resizeHandle = h.dir;
+        handleEl.dataset.binId = bin.id;
+        handleEl.title = 'Drag to resize';
+        handleEl.setAttribute('aria-label', h.label);
+        resizeFrame.appendChild(handleEl);
+      }
+      board.appendChild(resizeFrame);
     }
   }
 
