@@ -99,6 +99,7 @@ import type {
 } from './core/types';
 import { createZipArchive, type ZipEntry } from './core/zipExporter';
 import {
+  applyRedrawOverride,
   isDrawerCellsFree,
   isDrawerRegionFree,
   renderDrawerGrid,
@@ -192,6 +193,7 @@ class GridfinityStudioApp {
   private shortcutsOpen = false;
   private autofillMenuOpen = false;
   private focusSelectedBin = false;
+  private redrawBinId: string | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -228,6 +230,7 @@ class GridfinityStudioApp {
     const res = this.history.undo(captureHistorySnapshot(this.state));
     if (!res) return;
     applyHistorySnapshot(this.state, res.snapshot);
+    this.redrawBinId = null;
     this.packCacheKey = '';
     this.saveState();
     this.renderUI(false);
@@ -239,6 +242,7 @@ class GridfinityStudioApp {
     const res = this.history.redo(captureHistorySnapshot(this.state));
     if (!res) return;
     applyHistorySnapshot(this.state, res.snapshot);
+    this.redrawBinId = null;
     this.packCacheKey = '';
     this.saveState();
     this.renderUI(false);
@@ -258,6 +262,7 @@ class GridfinityStudioApp {
     if (layerBins.length === 0) return;
 
     this.clearLabelDebounce();
+    this.redrawBinId = null;
     this.recordUndo(layer === 0 ? 'Clear drawer' : 'Clear Layer 2');
     if (layer === 0) {
       // Clearing bottom layer also removes upper-layer trays that depended on it
@@ -318,6 +323,7 @@ class GridfinityStudioApp {
     fresh.mode = keepMode;
     this.state = fresh;
     this.focusSelectedBin = false;
+    this.redrawBinId = null;
     this.packCacheKey = '';
     this.lastUploadSignature = '';
     this.settingsMenuOpen = false;
@@ -766,6 +772,10 @@ class GridfinityStudioApp {
         if (restoreId) {
           e.preventDefault();
           this.closeAllPopovers(restoreId);
+        } else if (this.redrawBinId) {
+          e.preventDefault();
+          this.redrawBinId = null;
+          this.renderUI(false);
         }
         return;
       }
@@ -855,6 +865,7 @@ class GridfinityStudioApp {
         }
         this.recordUndo('Load project');
         this.state = sanitizeProjectState(parsed);
+        this.redrawBinId = null;
         this.packCacheKey = '';
         this.hardwareCacheKey = '';
         this.lastUploadSignature = '';
@@ -876,6 +887,7 @@ class GridfinityStudioApp {
     if (step !== 'configure') {
       this.focusSelectedBin = false;
     }
+    this.redrawBinId = null;
     this.autofillMenuOpen = false;
     this.saveState();
     this.renderUI(prevWasExport !== nextIsExport);
@@ -884,6 +896,7 @@ class GridfinityStudioApp {
   private setActiveLayer(layer: DrawerLayer): void {
     if (this.state.activeLayer === layer) return;
     this.state.activeLayer = layer;
+    this.redrawBinId = null;
     const layerBins = getLayerBins(this.state.bins, layer);
     if (layerBins.length > 0 && !layerBins.some((b) => b.id === this.state.selectedBinId)) {
       this.state.selectedBinId = layerBins[0].id;
@@ -3052,6 +3065,10 @@ class GridfinityStudioApp {
     const stackBannerHtml = this.renderStackIssueBanner();
     const hasBins = this.state.bins.length > 0;
     const selectedOnLayer = activeLayerBins.find((b) => b.id === this.state.selectedBinId) ?? null;
+    if (this.redrawBinId && (!selectedOnLayer || this.redrawBinId !== selectedOnLayer.id)) {
+      this.redrawBinId = null;
+    }
+    const isRedrawingSelected = Boolean(selectedOnLayer && this.redrawBinId === selectedOnLayer.id);
 
     const stratLabels: Record<AutofillStrategy, string> = {
       balanced: 'Balanced',
@@ -3101,25 +3118,32 @@ class GridfinityStudioApp {
         <div id="drawer-grid-mount"></div>
         <p class="drawer-hint">
           ${
-            layer === 0
-              ? 'Drag empty cells to draw · Drag edges or corners to resize'
-              : 'Drag highlighted stackable cells to stack · Drag edges to resize'
+            isRedrawingSelected
+              ? 'Click or drag anywhere on the grid to redraw · Esc to cancel'
+              : layer === 0
+                ? 'Drag empty cells to draw · Drag a bin to redraw over neighbors'
+                : 'Drag stackable cells to stack · Drag a bin to redraw'
           }
         </p>
 
         ${
           selectedOnLayer
             ? `
-          <button id="btn-del-selected" type="button" class="quiet-outline-btn danger-outline full-w" title="Delete selected bin (Del)" aria-label="Delete selected bin">
-            ${ICONS.trash}<span>Delete Selected Bin</span>
-          </button>
+          <div class="drawer-selected-actions">
+            <button id="btn-redraw-selected" type="button" class="quiet-outline-btn ${isRedrawingSelected ? 'active-redraw' : ''}" title="${isRedrawingSelected ? 'Cancel redraw (Esc)' : 'Redraw selected bin anywhere on the grid'}" aria-pressed="${isRedrawingSelected}">
+              ${ICONS.pencil}<span>${isRedrawingSelected ? 'Cancel Redraw' : 'Redraw'}</span>
+            </button>
+            <button id="btn-del-selected" type="button" class="quiet-outline-btn danger-outline" title="Delete selected bin (Del)" aria-label="Delete selected bin">
+              ${ICONS.trash}<span>Delete Bin</span>
+            </button>
+          </div>
         `
             : ''
         }
 
         ${
           unplacedActive > 0
-            ? `<div class="inline-note">${ICONS.alert}<span>${unplacedActive} tray${unplacedActive > 1 ? 's' : ''} outside drawer — expand drawer or resize to fit.</span></div>`
+            ? `<div class="inline-note">${ICONS.alert}<span>${unplacedActive} tray${unplacedActive > 1 ? 's' : ''} outside drawer — expand drawer or redraw to fit.</span></div>`
             : ''
         }
 
@@ -3185,11 +3209,16 @@ class GridfinityStudioApp {
     });
 
     if (selectedOnLayer) {
+      card.querySelector('#btn-redraw-selected')?.addEventListener('click', () => {
+        this.redrawBinId = this.redrawBinId === selectedOnLayer.id ? null : selectedOnLayer.id;
+        this.renderRightDrawerPlanner(card);
+      });
       card.querySelector('#btn-del-selected')?.addEventListener('click', () => this.deleteBin(selectedOnLayer.id));
     }
 
     card.querySelector('#btn-drawer-autofill')?.addEventListener('click', () => {
       this.autofillMenuOpen = false;
+      this.redrawBinId = null;
       this.runDrawerAutofill(emptyCells === 0);
     });
     card.querySelector('#btn-autofill-menu')?.addEventListener('click', (e) => {
@@ -3209,6 +3238,7 @@ class GridfinityStudioApp {
     });
     card.querySelector('#btn-drawer-refill-all')?.addEventListener('click', () => {
       this.autofillMenuOpen = false;
+      this.redrawBinId = null;
       this.runDrawerAutofill(true);
     });
     card.querySelector('#btn-drawer-clear')?.addEventListener('click', () => {
@@ -3228,6 +3258,7 @@ class GridfinityStudioApp {
       {
         onSelectBin: (binId) => {
           this.state.selectedBinId = binId;
+          this.redrawBinId = null;
           this.saveState();
           this.renderUI(this.focusSelectedBin);
         },
@@ -3258,58 +3289,63 @@ class GridfinityStudioApp {
           });
           this.state.bins.push(next);
           this.state.selectedBinId = next.id;
+          this.redrawBinId = null;
           this.packCacheKey = '';
           this.saveState();
           this.renderUI(false);
           this.showToast(`Created ${shapeLabel} tray on Layer ${layer + 1}`);
         },
-        onResizeBin: (binId, x, y, w, h, cells) => {
+        onRedrawBin: (binId, absCells) => {
           const bin = this.state.bins.find((b) => b.id === binId);
           if (!bin) return;
-          const nextCells =
-            cells && cells.length > 0 && cells.length < w * h
-              ? cells.map(([cx, cy]): CellCoord => [cx, cy])
-              : undefined;
-          const prevCellsKey = bin.cells ? bin.cells.map(([cx, cy]) => `${cx},${cy}`).join(';') : '';
-          const nextCellsKey = nextCells ? nextCells.map(([cx, cy]) => `${cx},${cy}`).join(';') : '';
-          if (
-            bin.drawerX === x &&
-            bin.drawerY === y &&
-            bin.gridX === w &&
-            bin.gridY === h &&
-            prevCellsKey === nextCellsKey
-          ) {
+          const prevKey = getBinOccupiedDrawerCells(bin)
+            .map(([cx, cy]) => `${cx},${cy}`)
+            .sort()
+            .join(';');
+          const nextKey = absCells
+            .map(([cx, cy]) => `${cx},${cy}`)
+            .sort()
+            .join(';');
+          if (prevKey === nextKey) {
+            if (this.redrawBinId) {
+              this.redrawBinId = null;
+              this.renderUI(false);
+            }
             return;
           }
 
-          this.recordUndo('Resize tray');
-          bin.drawerX = x;
-          bin.drawerY = y;
-          bin.gridX = w;
-          bin.gridY = h;
-          bin.cells = nextCells;
-          bin.notches = clampNotchesForBin(bin, bin.notches);
-          if (bin.labelSegmentKey) {
-            const validKeys = new Set(getBinPerimeterRuns(bin).map((r) => r.key));
-            if (!validKeys.has(bin.labelSegmentKey)) {
-              bin.labelSegmentKey = undefined;
-            }
+          this.recordUndo('Redraw tray');
+          const res = applyRedrawOverride(this.state.bins, binId, absCells, cols, rows);
+          if (!res) {
+            this.redrawBinId = null;
+            this.renderUI(false);
+            return;
           }
-          this.reconcileLabelWithNotches(bin);
-          const isAutoName =
-            /^\d+×\d+(\s+(Bin|Tray|Storage|Parts|Full|Half))?$/i.test(bin.name.trim()) ||
-            /^(L|T|U|\+|Custom|[0-9]+u)\b.*\b(Bin|Tray)$/i.test(bin.name.trim());
-          if (isAutoName) {
-            bin.name = `${describeBinShape(bin)} Tray`;
+
+          this.state.bins = res.bins;
+          for (const modId of res.modifiedBinIds) {
+            const modBin = this.state.bins.find((b) => b.id === modId);
+            if (modBin) this.reconcileLabelWithNotches(modBin);
           }
+          this.state.selectedBinId = binId;
+          this.redrawBinId = null;
           this.packCacheKey = '';
           this.saveState();
           this.renderUI(false);
+
+          const neighborChanges =
+            res.modifiedBinIds.filter((id) => id !== binId).length + res.deletedBinIds.length;
+          if (neighborChanges > 0) {
+            this.showToast(
+              `Redrew tray · updated ${neighborChanges} overlapping neighbor${neighborChanges === 1 ? '' : 's'}`,
+            );
+          }
         },
       },
       {
         activeLayer: layer,
         allBins: this.state.bins,
+        redrawBinId: this.redrawBinId,
       },
     );
     card.scrollTop = prevScroll;
@@ -4115,6 +4151,7 @@ class GridfinityStudioApp {
 
   private deleteBin(binId: string): void {
     if (this.state.bins.length === 0) return;
+    if (this.redrawBinId === binId) this.redrawBinId = null;
     this.recordUndo('Delete tray');
     this.state.bins = this.state.bins.filter((b) => b.id !== binId);
     if (!this.state.bins.some((b) => b.id === this.state.selectedBinId)) {
