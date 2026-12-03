@@ -540,6 +540,102 @@ class GridfinityStudioApp {
     }
   }
 
+  private attachFloatingScrollOverlay(shell: HTMLElement, scrollEl: HTMLElement): void {
+    const rail = shell.querySelector<HTMLElement>('.floating-scroll-rail');
+    const thumb = shell.querySelector<HTMLElement>('.floating-scroll-thumb');
+    if (!rail || !thumb) return;
+
+    let hideTimer: number | null = null;
+    let rafId: number | null = null;
+
+    const sync = () => {
+      rafId = null;
+      const { scrollTop, scrollHeight, clientHeight } = scrollEl;
+      const maxScroll = scrollHeight - clientHeight;
+      if (maxScroll <= 1 || clientHeight <= 0) {
+        shell.classList.remove('has-scroll', 'is-scrolling');
+        rail.style.display = 'none';
+        return;
+      }
+      rail.style.display = '';
+      shell.classList.add('has-scroll');
+      const trackH = rail.clientHeight;
+      if (trackH <= 0) return;
+      const thumbH = Math.max(28, Math.min(trackH, (clientHeight / scrollHeight) * trackH));
+      const ratio = Math.min(1, Math.max(0, scrollTop / maxScroll));
+      const top = ratio * (trackH - thumbH);
+      thumb.style.height = `${thumbH}px`;
+      thumb.style.transform = `translateY(${top}px)`;
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(sync);
+    };
+
+    scrollEl.addEventListener(
+      'scroll',
+      () => {
+        sync();
+        shell.classList.add('is-scrolling');
+        if (hideTimer !== null) window.clearTimeout(hideTimer);
+        hideTimer = window.setTimeout(() => {
+          shell.classList.remove('is-scrolling');
+          hideTimer = null;
+        }, 800);
+      },
+      { passive: true },
+    );
+
+    thumb.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      thumb.setPointerCapture(e.pointerId);
+      shell.classList.add('is-dragging');
+      const startY = e.clientY;
+      const startScroll = scrollEl.scrollTop;
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const trackTravel = Math.max(1, rail.clientHeight - thumb.offsetHeight);
+
+      const onMove = (ev: PointerEvent) => {
+        const dy = ev.clientY - startY;
+        scrollEl.scrollTop = startScroll + (dy / trackTravel) * maxScroll;
+      };
+      const onEnd = () => {
+        shell.classList.remove('is-dragging');
+        thumb.removeEventListener('pointermove', onMove);
+        thumb.removeEventListener('pointerup', onEnd);
+        thumb.removeEventListener('pointercancel', onEnd);
+      };
+      thumb.addEventListener('pointermove', onMove);
+      thumb.addEventListener('pointerup', onEnd);
+      thumb.addEventListener('pointercancel', onEnd);
+    });
+
+    rail.addEventListener('pointerdown', (e) => {
+      if (e.target === thumb) return;
+      e.preventDefault();
+      const rect = rail.getBoundingClientRect();
+      const thumbH = thumb.offsetHeight || 28;
+      const travel = Math.max(1, rect.height - thumbH);
+      const clickOffset = Math.min(travel, Math.max(0, e.clientY - rect.top - thumbH / 2));
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      scrollEl.scrollTop = (clickOffset / travel) * maxScroll;
+    });
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(scheduleSync);
+      ro.observe(shell);
+      ro.observe(scrollEl);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      const mo = new MutationObserver(scheduleSync);
+      mo.observe(scrollEl, { childList: true, subtree: true });
+    }
+    window.addEventListener('resize', scheduleSync, { passive: true });
+    scheduleSync();
+  }
+
   private mountShell(): void {
     this.root.innerHTML = `
       <div class="studio-shell" id="studio-shell">
@@ -569,13 +665,32 @@ class GridfinityStudioApp {
 
         <nav class="workflow-bar" id="workflow-bar" aria-label="Multi-bin workflow" style="display:none"></nav>
 
-        <aside class="floating-card left" id="left-inspector" aria-label="Tray and drawer settings"></aside>
-        <aside class="floating-card right" id="right-planner" aria-label="Drawer layout and exports" style="display:none"></aside>
+        <aside class="floating-card left" id="left-inspector-shell" aria-label="Tray and drawer settings">
+          <div class="floating-card-scroll" id="left-inspector"></div>
+          <div class="floating-scroll-rail" aria-hidden="true">
+            <div class="floating-scroll-thumb"></div>
+          </div>
+        </aside>
+        <aside class="floating-card right" id="right-planner-shell" aria-label="Drawer layout and exports" style="display:none">
+          <div class="floating-card-scroll" id="right-planner"></div>
+          <div class="floating-scroll-rail" aria-hidden="true">
+            <div class="floating-scroll-thumb"></div>
+          </div>
+        </aside>
 
         <input id="input-load-json" type="file" accept=".json" style="display:none" />
       </div>
       <div id="studio-toast" class="toast" role="status" aria-live="polite"></div>
     `;
+
+    this.attachFloatingScrollOverlay(
+      this.root.querySelector<HTMLElement>('#left-inspector-shell')!,
+      this.root.querySelector<HTMLElement>('#left-inspector')!,
+    );
+    this.attachFloatingScrollOverlay(
+      this.root.querySelector<HTMLElement>('#right-planner-shell')!,
+      this.root.querySelector<HTMLElement>('#right-planner')!,
+    );
 
     const canvas = this.root.querySelector<HTMLCanvasElement>('#viewport-canvas')!;
     this.viewport = new Viewport3D(canvas);
@@ -2642,21 +2757,22 @@ class GridfinityStudioApp {
   }
 
   private renderRightCard(pack: ProjectPackResult): void {
+    const shell = this.root.querySelector<HTMLElement>('#right-planner-shell')!;
     const card = this.root.querySelector<HTMLElement>('#right-planner')!;
 
     if (this.state.mode !== 'multi') {
-      card.style.display = 'block';
+      shell.style.display = '';
       this.renderRightSingleShapePainter(card);
       return;
     }
 
     if (this.state.workflowStep === 'plan') {
-      card.style.display = 'none';
+      shell.style.display = 'none';
       card.innerHTML = '';
       return;
     }
 
-    card.style.display = 'block';
+    shell.style.display = '';
     if (this.state.workflowStep === 'configure') {
       this.renderRightDrawerPlanner(card);
     } else {

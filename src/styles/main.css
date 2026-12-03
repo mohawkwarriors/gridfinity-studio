@@ -357,28 +357,65 @@ input:focus-visible,
   backdrop-filter: blur(12px);
   box-shadow: 0 8px 30px rgba(72, 56, 38, 0.08);
   max-height: calc(100vh - 94px);
-  overflow-x: hidden;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(110, 104, 95, 0.28) transparent;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   z-index: 15;
 }
 
-.floating-card::-webkit-scrollbar {
-  width: 5px;
+.floating-card-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
-.floating-card::-webkit-scrollbar-track {
-  background: transparent;
+.floating-card-scroll::-webkit-scrollbar {
+  display: none;
 }
 
-.floating-card::-webkit-scrollbar-thumb {
-  background: rgba(110, 104, 95, 0.25);
+.floating-scroll-rail {
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  right: 3px;
+  width: 6px;
+  z-index: 6;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+  cursor: pointer;
+}
+
+.floating-card.has-scroll:hover .floating-scroll-rail,
+.floating-card.has-scroll.is-scrolling .floating-scroll-rail,
+.floating-card.has-scroll.is-dragging .floating-scroll-rail {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.floating-scroll-thumb {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  width: 4px;
   border-radius: 999px;
+  background: rgba(110, 104, 95, 0.30);
+  cursor: grab;
+  transition: width 140ms ease, right 140ms ease, background-color 140ms ease;
 }
 
-.floating-card::-webkit-scrollbar-thumb:hover {
-  background: rgba(110, 104, 95, 0.42);
+.floating-scroll-rail:hover .floating-scroll-thumb,
+.floating-card.is-dragging .floating-scroll-thumb {
+  width: 6px;
+  right: 0;
+  background: rgba(110, 104, 95, 0.50);
+}
+
+.floating-card.is-dragging .floating-scroll-thumb {
+  cursor: grabbing;
 }
 
 .floating-card.left {
@@ -2475,6 +2512,14 @@ input:focus-visible,
     width: 100%;
     height: auto;
     max-height: none;
+  }
+
+  .floating-card-scroll {
+    overflow: visible;
+  }
+
+  .floating-scroll-rail {
+    display: none !important;
   }
 
   .floating-card.left {
