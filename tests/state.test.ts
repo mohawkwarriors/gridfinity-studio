@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { FILAMENT_COLORS, pickNextBinColor } from '../src/core/constants';
+import { FILAMENT_COLORS, createDefaultBin, pickNextBinColor } from '../src/core/constants';
+import { applyHistorySnapshot, captureHistorySnapshot, HistoryManager } from '../src/core/history';
+import { createDrawerBinFromSingle } from '../src/core/layerUtils';
 import { sanitizeProjectState } from '../src/core/stateSanitizer';
+import type { Point2D } from '../src/core/types';
 
 describe('Project State Sanitizer', () => {
   it('safely recovers defaults when given null, primitives, or empty objects', () => {
@@ -237,5 +240,201 @@ describe('Project State Sanitizer', () => {
     expect(clean.bins[0].floorScoopSides).toEqual({ north: false, south: false, east: true, west: true });
     expect(clean.bins[1].floorScoop).toBe(false);
     expect(clean.bins[1].floorScoopSides).toEqual({ north: false, south: false, east: false, west: false });
+  });
+
+  it('sanitizes poisoned cutouts and partLibrary (OOM coordinates, NaNs, oversized vertex arrays, XSS strings)', () => {
+    const hugePolygon: Point2D[] = Array.from({ length: 350 }, (_, i) => {
+      const a = (i / 350) * Math.PI * 2;
+      return [Math.cos(a) * 1e6, Math.sin(a) * 1e6];
+    });
+    const clean = sanitizeProjectState({
+      mode: 'cutout',
+      cutoutStep: 'invalid-step',
+      calibrationMatSize: 'a4',
+      matScaleFactor: 99,
+      showGhostParts: false,
+      partLibrary: [
+        {
+          id: '"><img src=x onerror=alert(1)>',
+          name: '<script>alert(1)</script>Calipers',
+          polygon: hugePolygon,
+          widthMm: Number.NaN,
+          depthMm: -50,
+          heightMm: 999,
+          sourceKind: 'bogus',
+        },
+        {
+          id: 'bad-poly',
+          name: 'Too few points',
+          polygon: [
+            [0, 0],
+            [Number.NaN, 10],
+          ],
+        },
+      ],
+      cutoutBin: {
+        id: 'cut-bin',
+        gridX: 4,
+        gridY: 2,
+        cutouts: [
+          {
+            id: '"><svg onload=alert(1)>',
+            partId: 'part-1',
+            name: '<b>Tape\u0007Measure</b>',
+            polygon: hugePolygon,
+            x: Number.POSITIVE_INFINITY,
+            y: -1e7,
+            rotationDeg: Number.NaN,
+            mirrored: 1,
+            clearanceMm: 50,
+            depthMm: -10,
+            chamferMm: 99,
+            partHeightMm: 200,
+            fingerNotches: [
+              { id: '"><img src=x>', x: 1e6, y: -1e6, radiusMm: 999 },
+              { id: 'bad-fn', x: Number.NaN, y: 0, radiusMm: 10 },
+            ],
+          },
+        ],
+      },
+    });
+
+    expect(clean.mode).toBe('cutout');
+    expect(clean.cutoutStep).toBe('capture');
+    expect(clean.calibrationMatSize).toBe('a4');
+    expect(clean.matScaleFactor).toBe(1.15);
+    expect(clean.showGhostParts).toBe(false);
+
+    // Invalid <3-vertex part dropped, valid part clamped & capped <= 200 vertices
+    expect(clean.partLibrary).toHaveLength(1);
+    expect(clean.partLibrary[0].id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(clean.partLibrary[0].name).not.toMatch(/[<>"]/);
+    expect(clean.partLibrary[0].polygon.length).toBeLessThanOrEqual(200);
+    for (const [x, y] of clean.partLibrary[0].polygon) {
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+      expect(Math.abs(x)).toBeLessThanOrEqual(350);
+      expect(Math.abs(y)).toBeLessThanOrEqual(350);
+    }
+    expect(clean.partLibrary[0].heightMm).toBe(120);
+    expect(clean.partLibrary[0].sourceKind).toBe('single-photo');
+
+    // Cutout pocket sanitized safely
+    expect(clean.cutoutBin.cutouts).toHaveLength(1);
+    const p = clean.cutoutBin.cutouts![0];
+    expect(p.id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(p.name).not.toMatch(/[<>"]/);
+    expect(p.polygon.length).toBeLessThanOrEqual(200);
+    expect(Number.isFinite(p.x)).toBe(true);
+    expect(Math.abs(p.y)).toBeLessThanOrEqual(350);
+    expect(p.rotationDeg).toBe(0);
+    expect(p.mirrored).toBe(true);
+    expect(p.clearanceMm).toBe(3);
+    expect(p.depthMm).toBe(3);
+    expect(p.chamferMm).toBe(2);
+    expect(p.partHeightMm).toBe(120);
+    expect(p.fingerNotches).toHaveLength(1);
+    expect(p.fingerNotches[0].id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(p.fingerNotches[0].radiusMm).toBe(18);
+    expect(Math.abs(p.fingerNotches[0].x)).toBeLessThanOrEqual(350);
+  });
+
+  it('deep-clones cutoutBin and partLibrary across Undo/Redo and preserves cutouts on Multi-Bin handoff', () => {
+    const state = sanitizeProjectState({
+      mode: 'cutout',
+      cutoutBin: {
+        id: 'cut-1',
+        gridX: 3,
+        gridY: 2,
+        cutouts: [
+          {
+            id: 'pk-1',
+            partId: 'pt-1',
+            name: 'Caliper',
+            polygon: [
+              [-30, -10],
+              [30, -10],
+              [30, 10],
+              [-30, 10],
+            ],
+            x: 0,
+            y: 0,
+            rotationDeg: 0,
+            mirrored: false,
+            clearanceMm: 0.8,
+            depthMm: 16,
+            chamferMm: 1.5,
+            partHeightMm: 16,
+            fingerNotches: [{ id: 'fn-1', x: 0, y: 10, radiusMm: 10 }],
+          },
+        ],
+      },
+      partLibrary: [
+        {
+          id: 'pt-1',
+          name: 'Caliper',
+          polygon: [
+            [-30, -10],
+            [30, -10],
+            [30, 10],
+            [-30, 10],
+          ],
+          widthMm: 60,
+          depthMm: 20,
+          heightMm: 16,
+          sourceKind: 'multiview',
+        },
+      ],
+    });
+
+    const history = new HistoryManager<ReturnType<typeof captureHistorySnapshot>>(20);
+    history.record(captureHistorySnapshot(state), 'Move cutout');
+
+    // Mutate in place
+    state.cutoutBin.cutouts![0].x = 25;
+    state.cutoutBin.cutouts![0].fingerNotches[0].radiusMm = 14;
+    state.partLibrary[0].name = 'Renamed';
+
+    const undone = history.undo(captureHistorySnapshot(state));
+    expect(undone).not.toBeNull();
+    applyHistorySnapshot(state, undone!.snapshot);
+    expect(state.cutoutBin.cutouts![0].x).toBe(0);
+    expect(state.cutoutBin.cutouts![0].fingerNotches[0].radiusMm).toBe(10);
+    expect(state.partLibrary[0].name).toBe('Caliper');
+
+    // Handoff to Multi-Bin drawer deep-clones cutouts
+    const handed = createDrawerBinFromSingle(
+      createDefaultBin(state.cutoutBin),
+      [],
+      6,
+      4,
+      252,
+      168,
+      20,
+    );
+    expect(handed.bin.cutouts).toHaveLength(1);
+    expect(handed.bin.name).toContain('Caliper');
+    handed.bin.cutouts![0].x = 12;
+    expect(state.cutoutBin.cutouts![0].x).toBe(0);
+
+    // editingDrawerBinId sanitization & atomic Undo/Redo restoration
+    const sanitizedEdit = sanitizeProjectState({
+      bins: [{ id: 'bin-live', gridX: 3, gridY: 2 }],
+      editingDrawerBinId: 'bin-live',
+    });
+    expect(sanitizedEdit.editingDrawerBinId).toBe('bin-live');
+    const sanitizedDangling = sanitizeProjectState({
+      bins: [{ id: 'bin-live', gridX: 3, gridY: 2 }],
+      editingDrawerBinId: 'bin-deleted',
+    });
+    expect(sanitizedDangling.editingDrawerBinId).toBeNull();
+
+    const editHist = new HistoryManager<ReturnType<typeof captureHistorySnapshot>>(10);
+    sanitizedEdit.editingDrawerBinId = null;
+    editHist.record(captureHistorySnapshot(sanitizedEdit), 'Edit cutout bin');
+    sanitizedEdit.editingDrawerBinId = 'bin-live';
+    const editUndo = editHist.undo(captureHistorySnapshot(sanitizedEdit));
+    applyHistorySnapshot(sanitizedEdit, editUndo!.snapshot);
+    expect(sanitizedEdit.editingDrawerBinId).toBeNull();
   });
 });

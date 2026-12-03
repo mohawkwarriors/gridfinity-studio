@@ -84,6 +84,15 @@ export function meshToBinaryStl(mesh: TriangleMesh, headerLabel = 'Gridfinity Bi
 
 export function buildBinFilename(bin: BinConfig): string {
   const heightTag = `${resolveBinHeightU(bin)}U`;
+  const hasCutouts = Boolean(bin.cutouts && bin.cutouts.length > 0);
+
+  const parts = [`gridfinity`, getShapeFilenameTag(bin), heightTag];
+  if (!bin.stackable) parts.push('flat');
+
+  if (hasCutouts) {
+    parts.push('cutout');
+    return `${parts.join('_')}.stl`;
+  }
 
   const effNotches = clampNotchesForBin(bin, bin.notches);
   const notchList: string[] = [];
@@ -92,8 +101,6 @@ export function buildBinFilename(bin: BinConfig): string {
   if (effNotches.east) notchList.push('E');
   if (effNotches.west) notchList.push('W');
 
-  const parts = [`gridfinity`, getShapeFilenameTag(bin), heightTag];
-  if (!bin.stackable) parts.push('flat');
   if (notchList.length > 0) parts.push(`notch${notchList.join('')}`);
   if (bin.dividersX > 1 || bin.dividersY > 1) parts.push(`div${bin.dividersX}x${bin.dividersY}`);
   if (bin.floorScoop) parts.push('scoop');

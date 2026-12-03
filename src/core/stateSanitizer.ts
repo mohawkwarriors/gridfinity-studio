@@ -8,6 +8,7 @@ import {
   createDefaultBin,
 } from './constants';
 import { MAX_DRAWER_CELLS, computeDrawerFit } from './drawerOptimizer';
+import { ensureCCW, polygonBounds, signedPolygonArea } from './polygonOps';
 import {
   clampNotchesForBin,
   getBinPerimeterRuns,
@@ -19,15 +20,22 @@ import type {
   BaseplateConfig,
   BedPresetId,
   BinConfig,
+  CalibrationMatSize,
   CellCoord,
+  CutoutPocket,
+  CutoutSubPocket,
+  CutoutWorkflowStep,
   DrawerLayer,
   DrawerUnit,
+  FingerNotchSpec,
   HeightPreset,
   LabelSide,
   LabelStyleConfig,
   NotchSides,
+  Point2D,
   PreviewMode,
   ProjectState,
+  TracedPart,
   WorkflowStep,
 } from './types';
 
@@ -41,6 +49,182 @@ function clampFloat(val: unknown, min: number, max: number, fallback: number): n
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.round(Math.max(min, Math.min(max, n)) * 10) / 10;
+}
+
+function clampCoordMm(val: unknown, limit = 350): number | null {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(Math.max(-limit, Math.min(limit, n)) * 100) / 100;
+}
+
+function sanitizeSafeName(raw: unknown, fallback: string, maxLen = 48): string {
+  if (typeof raw !== 'string') return fallback;
+  const clean = raw
+    .replace(/[<>"'`]/g, '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  return clean.length > 0 ? clean : fallback;
+}
+
+function sanitizePolygon2D(raw: unknown, maxVerts = 200): Point2D[] | null {
+  if (!Array.isArray(raw) || raw.length < 3) return null;
+  const pts: Point2D[] = [];
+  const cap = Math.min(raw.length, maxVerts);
+  for (let i = 0; i < cap; i++) {
+    const item = raw[i];
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const x = clampCoordMm(item[0], 350);
+    const y = clampCoordMm(item[1], 350);
+    if (x === null || y === null) continue;
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if ((x - prev[0]) ** 2 + (y - prev[1]) ** 2 < 1e-4) continue;
+    }
+    pts.push([x, y]);
+  }
+  if (pts.length < 3) return null;
+  const ccw = ensureCCW(pts);
+  if (Math.abs(signedPolygonArea(ccw)) < 1.0) return null;
+  return ccw;
+}
+
+function sanitizeFingerNotches(raw: unknown): FingerNotchSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FingerNotchSpec[] = [];
+  const cap = Math.min(raw.length, 8);
+  for (let i = 0; i < cap; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<FingerNotchSpec>;
+    const x = clampCoordMm(obj.x, 350);
+    const y = clampCoordMm(obj.y, 350);
+    if (x === null || y === null) continue;
+    const rawId = typeof obj.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(obj.id.trim())
+      ? obj.id.trim()
+      : `fn-${i + 1}`;
+    out.push({
+      id: rawId,
+      x,
+      y,
+      radiusMm: clampFloat(obj.radiusMm, 6, 18, 10),
+    });
+  }
+  return out;
+}
+
+function sanitizeSubPockets(raw: unknown): CutoutSubPocket[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: CutoutSubPocket[] = [];
+  const cap = Math.min(raw.length, 6);
+  for (let i = 0; i < cap; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<CutoutSubPocket>;
+    const poly = sanitizePolygon2D(obj.polygon, 160);
+    if (!poly) continue;
+    const rawId = typeof obj.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(obj.id.trim())
+      ? obj.id.trim()
+      : `sp-${i + 1}`;
+    out.push({
+      id: rawId,
+      polygon: poly,
+      depthMm: clampFloat(obj.depthMm, 2, 80, 12),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeCutouts(raw: unknown): CutoutPocket[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: CutoutPocket[] = [];
+  const usedIds = new Set<string>();
+  const cap = Math.min(raw.length, 16);
+  for (let i = 0; i < cap; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<CutoutPocket>;
+    const poly = sanitizePolygon2D(obj.polygon, 200);
+    if (!poly) continue;
+    const rawId = typeof obj.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(obj.id.trim())
+      ? obj.id.trim()
+      : `pkt-${i + 1}`;
+    let id = rawId;
+    while (usedIds.has(id)) {
+      id = `pkt-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    usedIds.add(id);
+
+    const rawPartId = typeof obj.partId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(obj.partId.trim())
+      ? obj.partId.trim()
+      : id;
+    const x = clampCoordMm(obj.x, 350) ?? 0;
+    const y = clampCoordMm(obj.y, 350) ?? 0;
+    const rawRot = Number(obj.rotationDeg);
+    const rotationDeg = Number.isFinite(rawRot) ? Math.round((((rawRot % 360) + 360) % 360) * 10) / 10 : 0;
+
+    out.push({
+      id,
+      partId: rawPartId,
+      name: sanitizeSafeName(obj.name, `Part ${i + 1}`, 48),
+      polygon: poly,
+      partHeightMm: clampFloat(obj.partHeightMm, 2, 120, 16),
+      x,
+      y,
+      rotationDeg,
+      mirrored: Boolean(obj.mirrored),
+      clearanceMm: Math.round(Math.max(0.2, Math.min(3.0, Number.isFinite(Number(obj.clearanceMm)) ? Number(obj.clearanceMm) : 0.8)) * 100) / 100,
+      depthMm: clampFloat(obj.depthMm, 3, 80, 16),
+      chamferMm: Math.round(Math.max(0, Math.min(2.0, Number.isFinite(Number(obj.chamferMm)) ? Number(obj.chamferMm) : 1.0)) * 100) / 100,
+      fingerNotches: sanitizeFingerNotches(obj.fingerNotches),
+      subPockets: sanitizeSubPockets(obj.subPockets),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizePartLibrary(raw: unknown): TracedPart[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TracedPart[] = [];
+  const usedIds = new Set<string>();
+  const cap = Math.min(raw.length, 32);
+  for (let i = 0; i < cap; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<TracedPart>;
+    const poly = sanitizePolygon2D(obj.polygon, 200);
+    if (!poly) continue;
+    const b = polygonBounds(poly);
+    const rawId = typeof obj.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(obj.id.trim())
+      ? obj.id.trim()
+      : `part-${i + 1}`;
+    let id = rawId;
+    while (usedIds.has(id)) {
+      id = `part-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    usedIds.add(id);
+
+    const sourceKind: TracedPart['sourceKind'] =
+      obj.sourceKind === 'multiview' || obj.sourceKind === 'svg' ? obj.sourceKind : 'single-photo';
+
+    out.push({
+      id,
+      name: sanitizeSafeName(obj.name, `Traced Part ${i + 1}`, 48),
+      polygon: poly,
+      widthMm: Math.round(Math.max(2, b.width) * 10) / 10,
+      depthMm: Math.round(Math.max(2, b.height) * 10) / 10,
+      heightMm: clampFloat(obj.heightMm, 2, 120, 16),
+      sourceKind,
+      viewCount: typeof obj.viewCount === 'number' && Number.isFinite(obj.viewCount)
+        ? clampInt(obj.viewCount, 1, 12, 1)
+        : undefined,
+      rmsErrorMm: typeof obj.rmsErrorMm === 'number' && Number.isFinite(obj.rmsErrorMm)
+        ? Math.round(Math.max(0, Math.min(20, obj.rmsErrorMm)) * 100) / 100
+        : undefined,
+    });
+  }
+  return out;
 }
 
 function sanitizeColor(val: unknown, fallback: string): string {
@@ -200,12 +384,15 @@ function sanitizeBin(
     ? rawScoopSides
     : { north: false, south: false, east: false, west: false };
 
+  const cutouts = sanitizeCutouts(obj.cutouts);
+
   return createDefaultBin({
     id,
-    name: typeof obj.name === 'string' && obj.name.trim().length > 0 ? obj.name.trim().slice(0, 64) : `${gridX}×${gridY} Bin`,
+    name: sanitizeSafeName(obj.name, `${gridX}×${gridY} Bin`, 64),
     gridX,
     gridY,
     cells: shapeInfo.cells,
+    cutouts,
     heightPreset,
     customU: clampInt(obj.customU, 2, 12, fallback.customU),
     useCustomU: typeof obj.useCustomU === 'boolean' ? obj.useCustomU : fallback.useCustomU,
@@ -236,6 +423,7 @@ export function createInitialState(): ProjectState {
   return {
     mode: 'single',
     workflowStep: 'plan',
+    cutoutStep: 'capture',
     previewMode: 'drawer',
     bedPresetId: 'medium',
     selectedPlateIndex: 0,
@@ -262,6 +450,23 @@ export function createInitialState(): ProjectState {
       notches: { north: false, south: false, east: false, west: false },
       color: FILAMENT_COLORS[0],
     }),
+    cutoutBin: createDefaultBin({
+      id: 'cutout-main',
+      name: 'Custom Cutout Tray',
+      gridX: 4,
+      gridY: 2,
+      heightPreset: 'half',
+      customU: 4,
+      useCustomU: true,
+      stackable: true,
+      notches: { north: false, south: false, east: false, west: false },
+      color: FILAMENT_COLORS[1],
+    }),
+    partLibrary: [],
+    editingDrawerBinId: null,
+    calibrationMatSize: 'letter',
+    matScaleFactor: 1.0,
+    showGhostParts: true,
     bins: [],
     showWireframe: false,
     showStackedPreview: false,
@@ -277,9 +482,12 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
   if (!raw || typeof raw !== 'object') return fallback;
   const obj = raw as Partial<ProjectState>;
 
-  const mode: AppMode = obj.mode === 'multi' ? 'multi' : 'single';
+  const mode: AppMode =
+    obj.mode === 'multi' ? 'multi' : obj.mode === 'cutout' ? 'cutout' : 'single';
   const workflowStep: WorkflowStep =
     obj.workflowStep === 'configure' || obj.workflowStep === 'export' ? obj.workflowStep : 'plan';
+  const cutoutStep: CutoutWorkflowStep =
+    obj.cutoutStep === 'arrange' || obj.cutoutStep === 'preview' ? obj.cutoutStep : 'capture';
   const previewMode: PreviewMode = obj.previewMode === 'plates' ? 'plates' : 'drawer';
   const bedPresetId: BedPresetId =
     typeof obj.bedPresetId === 'string' && obj.bedPresetId in BED_PRESETS
@@ -290,6 +498,12 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     obj.autofillStrategy === 'large' || obj.autofillStrategy === 'compact'
       ? obj.autofillStrategy
       : 'balanced';
+  const calibrationMatSize: CalibrationMatSize = obj.calibrationMatSize === 'a4' ? 'a4' : 'letter';
+  const rawScale = Number(obj.matScaleFactor);
+  const matScaleFactor =
+    Number.isFinite(rawScale) && rawScale > 0
+      ? Math.round(Math.max(0.85, Math.min(1.15, rawScale)) * 1000) / 1000
+      : 1.0;
 
   const legacyCols = clampInt(obj.drawerCols, 1, MAX_DRAWER_CELLS, fallback.drawerCols);
   const legacyRows = clampInt(obj.drawerRows, 1, MAX_DRAWER_CELLS, fallback.drawerRows);
@@ -343,11 +557,19 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
       ? obj.selectedBinId
       : (bins[0]?.id ?? '');
 
+  const editingDrawerBinId =
+    typeof obj.editingDrawerBinId === 'string' && bins.some((b) => b.id === obj.editingDrawerBinId)
+      ? obj.editingDrawerBinId
+      : null;
+
   const cleanSingleBin = sanitizeBin(obj.singleBin, fallback.singleBin);
+  const cleanCutoutBin = sanitizeBin(obj.cutoutBin, fallback.cutoutBin);
+  const partLibrary = sanitizePartLibrary(obj.partLibrary);
 
   return {
     mode,
     workflowStep,
+    cutoutStep,
     previewMode,
     bedPresetId,
     selectedPlateIndex: clampInt(obj.selectedPlateIndex, 0, 999, 0),
@@ -365,6 +587,12 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     labelStyle: sanitizeLabelStyle(obj.labelStyle),
     selectedBinId,
     singleBin: cleanSingleBin,
+    cutoutBin: cleanCutoutBin,
+    editingDrawerBinId,
+    partLibrary,
+    calibrationMatSize,
+    matScaleFactor,
+    showGhostParts: typeof obj.showGhostParts === 'boolean' ? obj.showGhostParts : true,
     bins,
     showWireframe: Boolean(obj.showWireframe),
     showStackedPreview: Boolean(obj.showStackedPreview),

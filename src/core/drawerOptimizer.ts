@@ -1,4 +1,5 @@
 import { GF, createDefaultBin, pickNextBinColor } from './constants';
+import { cloneCutouts, rotateCutoutsCW } from './polygonOps';
 import {
   cellKey,
   describeBinShape,
@@ -375,11 +376,13 @@ export function optimizeDrawerLayout(
       const oddTurn = best.turns % 2 === 1;
       let nextLabelSide = bin.labelSide;
       let nextLabelSegKey = bin.labelSegmentKey;
+      let nextCutouts = cloneCutouts(bin.cutouts);
       let curGridX = bin.gridX;
       let curGridY = bin.gridY;
       for (let t = 0; t < best.turns; t++) {
         nextLabelSide = rotateLabelSideCW(nextLabelSide);
         nextLabelSegKey = rotateLabelSegmentKeyCW(nextLabelSegKey, curGridX);
+        nextCutouts = rotateCutoutsCW(nextCutouts);
         const tmp = curGridX;
         curGridX = curGridY;
         curGridY = tmp;
@@ -389,6 +392,7 @@ export function optimizeDrawerLayout(
         gridX: best.w,
         gridY: best.h,
         cells: custom ? best.cells : undefined,
+        cutouts: nextCutouts,
         dividersX: oddTurn ? bin.dividersY : bin.dividersX,
         dividersY: oddTurn ? bin.dividersX : bin.dividersY,
         notches: rotateNotchesByQuarterTurns(bin.notches, best.turns),
@@ -410,6 +414,7 @@ export function optimizeDrawerLayout(
       out[idx] = {
         ...bin,
         cells: bin.cells ? bin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
+        cutouts: cloneCutouts(bin.cutouts),
         notches: { ...bin.notches },
         floorScoopSides: { ...bin.floorScoopSides },
         drawerX: null,
@@ -517,6 +522,7 @@ export function autofillDrawerGrid(
       const copy: BinConfig = {
         ...b,
         cells: b.cells ? b.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
+        cutouts: cloneCutouts(b.cutouts),
         notches: { ...b.notches },
         floorScoopSides: { ...b.floorScoopSides },
       };

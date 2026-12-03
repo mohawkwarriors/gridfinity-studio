@@ -1,5 +1,6 @@
-import { resolveBinHeightU } from '../core/constants';
+import { GF, resolveBinHeightU } from '../core/constants';
 import { getCellSupportMap, type CellSupportInfo } from '../core/layerUtils';
+import { cloneCutouts, translateCutouts } from '../core/polygonOps';
 import {
   cellKey,
   clampNotchesForBin,
@@ -226,6 +227,16 @@ export function applyRedrawOverride(
 
   for (const b of allBins) {
     if (b.id === targetBinId) {
+      let nextCutouts = cloneCutouts(b.cutouts);
+      if (nextCutouts && b.drawerX !== null && b.drawerY !== null) {
+        const prevCenterX = b.drawerX + b.gridX / 2;
+        const prevCenterY = b.drawerY + b.gridY / 2;
+        const nextCenterX = cleanNew.minX + cleanNew.gridX / 2;
+        const nextCenterY = cleanNew.minY + cleanNew.gridY / 2;
+        const dxMm = (prevCenterX - nextCenterX) * GF.PITCH;
+        const dyMm = (prevCenterY - nextCenterY) * GF.PITCH;
+        nextCutouts = translateCutouts(nextCutouts, dxMm, dyMm);
+      }
       const updated: BinConfig = {
         ...b,
         drawerX: cleanNew.minX,
@@ -233,6 +244,7 @@ export function applyRedrawOverride(
         gridX: cleanNew.gridX,
         gridY: cleanNew.gridY,
         cells: isTargetCustom ? cleanNew.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
+        cutouts: nextCutouts,
         notches: { ...b.notches },
         floorScoopSides: { ...b.floorScoopSides },
       };
@@ -262,6 +274,11 @@ export function applyRedrawOverride(
       continue;
     }
 
+    // Protect neighboring custom-cutout bins from being silently carved by redraw overrides
+    if (b.cutouts && b.cutouts.length > 0) {
+      return null;
+    }
+
     if (remaining.length === 0) {
       deletedBinIds.push(b.id);
       continue;
@@ -277,6 +294,7 @@ export function applyRedrawOverride(
       gridX: norm.gridX,
       gridY: norm.gridY,
       cells: isCustom ? norm.cells : undefined,
+      cutouts: cloneCutouts(b.cutouts),
       notches: { ...b.notches },
       floorScoopSides: { ...b.floorScoopSides },
     };

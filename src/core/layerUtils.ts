@@ -5,6 +5,7 @@ import {
   pickNextBinColor,
   resolveBinHeightU,
 } from './constants';
+import { cloneCutouts } from './polygonOps';
 import {
   cellKey,
   describeBinShape,
@@ -421,6 +422,13 @@ export function createDrawerBinFromSingle(
       : singleBin.color;
 
   const trimmedLabel = singleBin.labelText.trim();
+  const cutoutParts = singleBin.cutouts ?? [];
+  const cutoutName =
+    cutoutParts.length === 1
+      ? `${cutoutParts[0].name} Tray`
+      : cutoutParts.length > 1
+        ? `${cutoutParts[0].name} +${cutoutParts.length - 1} Tray`
+        : '';
   const shapeName = `${describeBinShape(singleBin)} Tray`;
   const scoopSides = singleBin.floorScoopSides
     ? { ...singleBin.floorScoopSides }
@@ -429,8 +437,9 @@ export function createDrawerBinFromSingle(
   const bin = createDefaultBin({
     ...singleBin,
     id: `bin-${Math.random().toString(36).slice(2, 8)}`,
-    name: trimmedLabel || shapeName,
+    name: trimmedLabel || cutoutName || shapeName,
     cells: singleBin.cells ? singleBin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
+    cutouts: singleBin.cutouts ? cloneCutouts(singleBin.cutouts) : undefined,
     notches: { ...singleBin.notches },
     floorScoopSides: scoopSides,
     quantity: 1,

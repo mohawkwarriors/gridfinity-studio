@@ -5,6 +5,7 @@ import {
   computeOuterFootprint,
   resolveBinHeightU,
 } from './constants';
+import { buildSolidDeckWithCutouts } from './cutoutGeometry';
 import { generateLabelTextMesh, type LabelShelfDeckBounds } from './labelEngine';
 import {
   cellKey,
@@ -21,6 +22,7 @@ import type {
   CellCoord,
   LabelStyleConfig,
   NotchSides,
+  Point2D,
   TriangleMesh,
 } from './types';
 
@@ -717,13 +719,135 @@ function tracePolyominoWallRuns(
 }
 
 /**
+ * Computes the exact 2D CCW inner top-deck boundary polygon (`rings[5]` when stackable,
+ * `rings[4]` when flat non-stackable) for any rectangular or polyomino Gridfinity bin.
+ * Shared as single source of truth across 3D mesh generation, 2D fit guardrails, and Auto-Fit.
+ */
+export function computeBinDeckBoundary2D(
+  bin: Pick<BinConfig, 'gridX' | 'gridY' | 'cells' | 'stackable'>,
+): Point2D[] {
+  const customShape = isCustomShapeBin(bin);
+  let cells: CellCoord[];
+  let gridX: number;
+  let gridY: number;
+
+  if (customShape) {
+    const clean = sanitizePolyominoCells(getBinCells(bin), 7);
+    cells = clean.cells;
+    gridX = clean.gridX;
+    gridY = clean.gridY;
+  } else {
+    gridX = Math.max(1, Math.min(7, Math.round(bin.gridX)));
+    gridY = Math.max(1, Math.min(7, Math.round(bin.gridY)));
+    cells = [];
+    for (let gy = 0; gy < gridY; gy++) {
+      for (let gx = 0; gx < gridX; gx++) {
+        cells.push([gx, gy]);
+      }
+    }
+  }
+
+  const cellSet = new Set(cells.map(([x, y]) => cellKey(x, y)));
+  const hasCell = (gx: number, gy: number) => cellSet.has(cellKey(gx, gy));
+  const c = GF.CLEARANCE_XY / 2;
+  const R_OUT = GF.OUTER_RADIUS;
+  const R_IN = c / (1 - Math.SQRT1_2);
+  const CORNER_SEGS = 6;
+  const SEG_PER_CELL_SOLID = 4;
+  const inset = bin.stackable ? GF.LIP_SHELF_INSET : GF.WALL_THICKNESS;
+
+  const gridXMm = (vx: number) => (-gridX / 2 + vx) * GF.PITCH;
+  const gridYMm = (vy: number) => (-gridY / 2 + vy) * GF.PITCH;
+  const runs = tracePolyominoWallRuns(cells, hasCell);
+  const numRuns = runs.length;
+  const isCornerConvex = (runIdx: number): boolean => {
+    const a = runs[runIdx];
+    const b = runs[(runIdx + 1) % numRuns];
+    return a.dir[0] * b.dir[1] - a.dir[1] * b.dir[0] > 0;
+  };
+
+  const pts: Point2D[] = [];
+  for (let rIdx = 0; rIdx < numRuns; rIdx++) {
+    const run = runs[rIdx];
+    const prevCornerConvex = isCornerConvex((rIdx - 1 + numRuns) % numRuns);
+    const nextCornerConvex = isCornerConvex(rIdx);
+    const startTrim = prevCornerConvex ? R_OUT + c : R_IN - c;
+    const endTrim = nextCornerConvex ? R_OUT + c : R_IN - c;
+
+    const [dx, dy] = run.dir;
+    const [nx, ny] = run.norm;
+    const sx = gridXMm(run.startGridV[0]);
+    const sy = gridYMm(run.startGridV[1]);
+    const ex = gridXMm(run.endGridV[0]);
+    const ey = gridYMm(run.endGridV[1]);
+
+    const tGridStart = sx * dx + sy * dy;
+    const tGridEnd = ex * dx + ey * dy;
+    const tStart = tGridStart + startTrim;
+    const tEnd = tGridEnd - endTrim;
+    const fixedCoord = sx * nx + sy * ny - c;
+
+    for (let k = 0; k < run.edges.length; k++) {
+      const edge = run.edges[k];
+      const eFromT = gridXMm(edge.from[0]) * dx + gridYMm(edge.from[1]) * dy;
+      const eToT = gridXMm(edge.to[0]) * dx + gridYMm(edge.to[1]) * dy;
+      const segStart = k === 0 ? tStart : eFromT;
+      const segEnd = k === run.edges.length - 1 ? tEnd : eToT;
+      for (let s = 0; s < SEG_PER_CELL_SOLID; s++) {
+        const t = segStart + (segEnd - segStart) * (s / SEG_PER_CELL_SOLID);
+        const px = dx !== 0 ? t * dx : fixedCoord * nx;
+        const py = dy !== 0 ? t * dy : fixedCoord * ny;
+        pts.push([px - nx * inset, py - ny * inset]);
+      }
+    }
+
+    const nextRun = runs[(rIdx + 1) % numRuns];
+    const gvX = gridXMm(run.endGridV[0]);
+    const gvY = gridYMm(run.endGridV[1]);
+    const [n1x, n1y] = run.norm;
+    const [n2x, n2y] = nextRun.norm;
+
+    if (nextCornerConvex) {
+      const acx = gvX - (R_OUT + c) * (n1x + n2x);
+      const acy = gvY - (R_OUT + c) * (n1y + n2y);
+      for (let i = 0; i < CORNER_SEGS; i++) {
+        const theta = ((Math.PI / 2) * i) / CORNER_SEGS;
+        const cT = Math.cos(theta);
+        const sT = Math.sin(theta);
+        const cnx = cT * n1x + sT * n2x;
+        const cny = cT * n1y + sT * n2y;
+        pts.push([acx + (R_OUT - inset) * cnx, acy + (R_OUT - inset) * cny]);
+      }
+    } else {
+      const acx = gvX + (R_IN - c) * (n1x + n2x);
+      const acy = gvY + (R_IN - c) * (n1y + n2y);
+      for (let i = 0; i < CORNER_SEGS; i++) {
+        const theta = ((Math.PI / 2) * i) / CORNER_SEGS;
+        const cT = Math.cos(theta);
+        const sT = Math.sin(theta);
+        const cnx = cT * n1x + sT * n2x;
+        const cny = cT * n1y + sT * n2y;
+        pts.push([acx - (R_IN + inset) * cnx, acy - (R_IN + inset) * cny]);
+      }
+    }
+  }
+  return pts;
+}
+
+/**
  * Generates a complete, watertight, print-ready Gridfinity bin mesh + metrics.
- * Supports both rectangular bins and arbitrary 4-connected custom polyomino trays (L, T, U, etc.).
+ * Supports both rectangular bins and arbitrary 4-connected custom polyomino trays (L, T, U, etc.),
+ * as well as solid-deck custom cutout tool bins.
  */
 export function generateBinMesh(
   bin: BinConfig,
   labelStyle?: LabelStyleConfig,
 ): { mesh: TriangleMesh; metrics: BinMetrics } {
+  const hasCutouts = Boolean(bin.cutouts && bin.cutouts.length > 0);
+  const effectiveNotches: NotchSides = hasCutouts
+    ? { north: false, south: false, east: false, west: false }
+    : bin.notches;
+
   const customShape = isCustomShapeBin(bin);
   let cells: CellCoord[];
   let gridX: number;
@@ -837,7 +961,7 @@ export function generateBinMesh(
     });
 
     const steps =
-      isWallNotched(run.wall, bin.notches) && straightLen >= MIN_NOTCH_STRAIGHT_LEN
+      isWallNotched(run.wall, effectiveNotches) && straightLen >= MIN_NOTCH_STRAIGHT_LEN
         ? SEG_PER_CELL_NOTCHED
         : SEG_PER_CELL_SOLID;
 
@@ -930,14 +1054,16 @@ export function generateBinMesh(
   const builder = new MeshBuilder();
   builder.beginComponent('bin_shell');
 
-  // --- MAIN SHELL CROSS-SECTION RINGS (p0..p7) ---
-  const rings: number[][] = Array.from({ length: 8 }, () => new Array<number>(N));
-  const floorPts: Array<[number, number]> = new Array(N);
+  // --- MAIN SHELL CROSS-SECTION RINGS (p0..p7, or p0..deckRingIdx for solid-deck cutout bins) ---
+  const deckRingIdx = hasCutouts ? (bin.stackable ? 5 : 4) : 7;
+  const ringCount = deckRingIdx + 1;
+  const rings: number[][] = Array.from({ length: ringCount }, () => new Array<number>(N));
+  const capPts: Array<[number, number]> = new Array(N);
   const wallT = GF.WALL_THICKNESS;
 
   for (let i = 0; i < N; i++) {
     const st = stations[i];
-    const hasNotch = isWallNotched(st.wall, bin.notches);
+    const hasNotch = isWallNotched(st.wall, effectiveNotches);
     const { zRim, lipAlpha, notchRound } = evaluateNotchProfile(
       st.u,
       st.straightLen,
@@ -978,34 +1104,39 @@ export function generateBinMesh(
       [wallT, GF.FLOOR_Z],
     ];
 
-    for (let r = 0; r < 8; r++) {
+    for (let r = 0; r < ringCount; r++) {
       const [inset, z] = profile[r];
       const vx = st.x - st.nx * inset;
       const vy = st.y - st.ny * inset;
       rings[r][i] = builder.addVertex(vx, vy, z);
-      if (r === 7) {
-        floorPts[i] = [vx, vy];
+      if (r === deckRingIdx) {
+        capPts[i] = [vx, vy];
       }
     }
   }
 
-  // Stitch the 7 vertical/bevel bands of the main shell around the perimeter
-  for (let r = 0; r < 7; r++) {
+  // Stitch vertical/bevel bands of the main shell around the perimeter
+  for (let r = 0; r < ringCount - 1; r++) {
     for (let i = 0; i < N; i++) {
       const j = (i + 1) % N;
       builder.addQuad(rings[r][i], rings[r][j], rings[r + 1][j], rings[r + 1][i]);
     }
   }
 
-  // Close the inner cavity floor at z = GF.FLOOR_Z (normal +Z)
-  if (!customShape) {
-    const floorCenter = builder.addVertex(0, 0, GF.FLOOR_Z);
-    for (let i = 0; i < N; i++) {
-      const j = (i + 1) % N;
-      builder.addTri(floorCenter, rings[7][i], rings[7][j]);
-    }
+  if (hasCutouts) {
+    // Audit Fix P0-1: Solid top deck flush at z = bodyHeight stitched to rings[5] (stackable) or rings[4] (flat)
+    buildSolidDeckWithCutouts(bin.cutouts!, capPts, rings[deckRingIdx], bodyHeight, builder);
   } else {
-    triangulateSimplePolygonCCW(floorPts, rings[7], builder);
+    // Close the inner cavity floor at z = GF.FLOOR_Z (normal +Z)
+    if (!customShape) {
+      const floorCenter = builder.addVertex(0, 0, GF.FLOOR_Z);
+      for (let i = 0; i < N; i++) {
+        const j = (i + 1) % N;
+        builder.addTri(floorCenter, rings[7][i], rings[7][j]);
+      }
+    } else {
+      triangulateSimplePolygonCCW(capPts, rings[7], builder);
+    }
   }
 
   // --- CELL-GRID UNDERSIDE AT z = 4.75 mm + INDIVIDUAL GRIDFINITY FEET ---
@@ -1172,7 +1303,13 @@ export function generateBinMesh(
 
   builder.endComponent();
 
-  // --- OPTIONAL INTERIOR FEATURES ---
+  // --- OPTIONAL INTERIOR FEATURES (suppressed for solid-deck custom cutout bins) ---
+  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
+  const trimmedLabel = (bin.labelText ?? '').trim();
+  let labelShelfSuppressed = hasCutouts ? Boolean(bin.labelShelf) : false;
+  let bestLabelDeck: (LabelShelfDeckBounds & { fixedCoord: number }) | null = null;
+
+  if (!hasCutouts) {
   const innerX = outerX - 2 * wallT;
   const innerY = outerY - 2 * wallT;
   const innerHx = innerX / 2;
@@ -1216,8 +1353,6 @@ export function generateBinMesh(
 
   // 1. Label Shelf (single chosen wall segment, or best short-side segment when auto)
   // Built first so dividers and floor scoop respect its exact 3D envelope with zero collisions.
-  const activeStyle = labelStyle ?? DEFAULT_LABEL_STYLE;
-  const trimmedLabel = (bin.labelText ?? '').trim();
   const wantRecessedPocket = activeStyle.mode === 'recessed' && trimmedLabel.length > 0;
   const resolvedLabelSeg = resolveLabelShelfSegment(bin);
   const labelWall = resolvedLabelSeg ? resolvedLabelSeg.wall : getLabelShelfWall(bin);
@@ -1232,8 +1367,7 @@ export function generateBinMesh(
     isWallNotched(labelWall, bin.notches) &&
     matchedSeg!.straightLen >= MIN_NOTCH_STRAIGHT_LEN;
   const labelHeightTooLow = bodyHeight - GF.FLOOR_Z <= 12;
-  const labelShelfSuppressed = bin.labelShelf && (hasActiveLabelWallNotch || labelHeightTooLow);
-  let bestLabelDeck: (LabelShelfDeckBounds & { fixedCoord: number }) | null = null;
+  labelShelfSuppressed = bin.labelShelf && (hasActiveLabelWallNotch || labelHeightTooLow);
 
   interface ShelfEnvelope {
     x0: number;
@@ -2360,11 +2494,12 @@ export function generateBinMesh(
       }
     }
   }
+  } // end if (!hasCutouts)
 
   let mesh = builder.build();
 
   // 4. Optional Uniform 3D Label Text (Flush AMS inlay or Recessed tactile relief)
-  if (bestLabelDeck && trimmedLabel.length > 0) {
+  if (!hasCutouts && bestLabelDeck && trimmedLabel.length > 0) {
     const textMesh = generateLabelTextMesh(trimmedLabel, bestLabelDeck, activeStyle);
     if (textMesh) {
       mesh = mergeMeshes([mesh, textMesh]);
@@ -2373,19 +2508,49 @@ export function generateBinMesh(
 
   // Compute accurate solid volume & filament weight estimate
   let vol6 = 0;
+  let surfaceAreaMm2 = 0;
   const pos = mesh.positions;
   const idx = mesh.indices;
   for (let i = 0; i < idx.length; i += 3) {
     const a = idx[i] * 3;
     const b = idx[i + 1] * 3;
     const cIdx = idx[i + 2] * 3;
+    const ax = pos[a];
+    const ay = pos[a + 1];
+    const az = pos[a + 2];
+    const bx = pos[b];
+    const by = pos[b + 1];
+    const bz = pos[b + 2];
+    const cx = pos[cIdx];
+    const cy = pos[cIdx + 1];
+    const cz = pos[cIdx + 2];
     vol6 +=
-      pos[a] * (pos[b + 1] * pos[cIdx + 2] - pos[b + 2] * pos[cIdx + 1]) -
-      pos[a + 1] * (pos[b] * pos[cIdx + 2] - pos[b + 2] * pos[cIdx]) +
-      pos[a + 2] * (pos[b] * pos[cIdx + 1] - pos[b + 1] * pos[cIdx]);
+      ax * (by * cz - bz * cy) -
+      ay * (bx * cz - bz * cx) +
+      az * (bx * cy - by * cx);
+    if (hasCutouts) {
+      const ux = bx - ax;
+      const uy = by - ay;
+      const uz = bz - az;
+      const vx = cx - ax;
+      const vy = cy - ay;
+      const vz = cz - az;
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      surfaceAreaMm2 += 0.5 * Math.hypot(nx, ny, nz);
+    }
   }
   const volumeCm3 = Math.max(0, vol6 / 6000);
-  const estimatedGrams = Math.round(volumeCm3 * 1.24 * 0.88 * 10) / 10;
+  // Audit Fix P1-8: solid-deck cutout bins slice at ~15% infill + 3 walls (1.2 mm shell)
+  let estimatedGrams: number;
+  if (hasCutouts) {
+    const shellVolCm3 = Math.min(volumeCm3, (surfaceAreaMm2 * 1.2) / 1000);
+    const infillVolCm3 = Math.max(0, volumeCm3 - shellVolCm3) * 0.15;
+    estimatedGrams = Math.round((shellVolCm3 + infillVolCm3) * 1.24 * 10) / 10;
+  } else {
+    estimatedGrams = Math.round(volumeCm3 * 1.24 * 0.88 * 10) / 10;
+  }
 
   return {
     mesh,
@@ -2490,6 +2655,30 @@ export function getBinGeometryCacheKey(
   bin: BinConfig,
   labelStyle?: LabelStyleConfig,
 ): string {
+  if (bin.cutouts && bin.cutouts.length > 0) {
+    const cutoutSig = bin.cutouts
+      .map((p) => {
+        let polyHash = 2166136261;
+        for (let i = 0; i < p.polygon.length; i++) {
+          const qx = Math.round(p.polygon[i][0] * 10);
+          const qy = Math.round(p.polygon[i][1] * 10);
+          polyHash = Math.imul(polyHash ^ (qx & 0xffff), 16777619);
+          polyHash = Math.imul(polyHash ^ (qy & 0xffff), 16777619);
+        }
+        const notchSig = p.fingerNotches
+          .map((n) => `${n.x.toFixed(1)},${n.y.toFixed(1)},${n.radiusMm.toFixed(1)}`)
+          .join(';');
+        return `${p.x.toFixed(2)},${p.y.toFixed(2)},${p.rotationDeg.toFixed(1)},${p.mirrored ? 1 : 0},${p.clearanceMm.toFixed(2)},${p.depthMm.toFixed(1)},${p.chamferMm.toFixed(2)},${p.polygon.length}:${(polyHash >>> 0).toString(36)}[${notchSig}]`;
+      })
+      .join('~');
+    return [
+      shapeCellsKey(bin),
+      `u${resolveBinHeightU(bin)}`,
+      bin.stackable ? 1 : 0,
+      `cut:${cutoutSig}`,
+    ].join('|');
+  }
+
   const ls = labelStyle ?? DEFAULT_LABEL_STYLE;
   const trimmedLabel = bin.labelText.trim();
   const labelPart = bin.labelShelf

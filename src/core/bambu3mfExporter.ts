@@ -677,7 +677,7 @@ export function buildSingleBin3mf(
   bed: BedPreset,
   labelStyle: LabelStyleConfig,
 ): Bambu3mfExportResult {
-  const cleanLabel = bin.labelText.trim();
+  const cleanLabel = bin.cutouts && bin.cutouts.length > 0 ? '' : bin.labelText.trim();
   const displayName = cleanLabel ? `${cleanLabel} (${describeBinShape(bin)})` : `${bin.name} (${describeBinShape(bin)})`;
   const volumes = splitBinMeshForAms(
     mesh,
@@ -740,7 +740,7 @@ export function buildProject3mf(
         const bin = placed.bin;
         objKey = `bin:${bin.id}`;
         if (!objectsByKey.has(objKey)) {
-          const cleanLabel = bin.labelText.trim();
+          const cleanLabel = bin.cutouts && bin.cutouts.length > 0 ? '' : bin.labelText.trim();
           const name = cleanLabel
             ? `${cleanLabel} (${describeBinShape(bin)})`
             : `${bin.name} (${describeBinShape(bin)})`;

@@ -1,6 +1,77 @@
-export type AppMode = 'single' | 'multi';
+export type AppMode = 'single' | 'cutout' | 'multi';
 
 export type WorkflowStep = 'plan' | 'configure' | 'export';
+
+export type CutoutWorkflowStep = 'capture' | 'arrange' | 'preview';
+
+export type CalibrationMatSize = 'letter' | 'a4';
+
+export type Point2D = [number, number];
+
+export interface FingerNotchSpec {
+  id: string;
+  /** Position in part-local mm coordinates (centered on part origin) */
+  x: number;
+  y: number;
+  /** Circular recess radius in mm (6..18, default 10) */
+  radiusMm: number;
+}
+
+/** Reserved schema stub for Milestone 2 stepped multi-depth sub-pockets */
+export interface CutoutSubPocket {
+  id: string;
+  polygon: Point2D[];
+  depthMm: number;
+}
+
+export interface TracedPart {
+  id: string;
+  name: string;
+  /** Simplified CCW outer contour in mm, centered at bounding-box midpoint */
+  polygon: Point2D[];
+  widthMm: number;
+  depthMm: number;
+  /** Auto-measured from multi-view Visual Hull (or user-entered for 1-photo / SVG) */
+  heightMm: number;
+  sourceKind: 'multiview' | 'single-photo' | 'svg';
+  viewCount?: number;
+  rmsErrorMm?: number;
+}
+
+export interface CutoutPocket {
+  id: string;
+  partId: string;
+  name: string;
+  /** Self-contained CCW outer contour snapshot in part-local mm */
+  polygon: Point2D[];
+  /** Physical part height/thickness in mm (for protrusion display & ghost preview) */
+  partHeightMm: number;
+  /** Placement center in bin-centered mm coordinates */
+  x: number;
+  y: number;
+  /** Rotation in degrees CCW */
+  rotationDeg: number;
+  mirrored: boolean;
+  /** Outward XY clearance in mm (0.2..3.0, default 0.8) */
+  clearanceMm: number;
+  /** Pocket depth measured downward from top deck zDeck (3..80, clamped above GF.FLOOR_Z) */
+  depthMm: number;
+  /** Top 45° lead-in chamfer width in mm (0..2.0, default 1.0) */
+  chamferMm: number;
+  /** Finger/thumb grab recesses in part-local mm */
+  fingerNotches: FingerNotchSpec[];
+  /** Optional Milestone 2 stepped sub-pockets */
+  subPockets?: CutoutSubPocket[];
+}
+
+export interface CutoutFitIssue {
+  pocketId: string;
+  kind: 'out_of_bounds' | 'thin_wall' | 'pocket_overlap' | 'depth_clamped';
+  severity: 'error' | 'warning';
+  message: string;
+  /** Optional clearance gap in mm for display */
+  clearanceMm?: number;
+}
 
 export type HeightPreset = 'full' | 'half';
 
@@ -91,6 +162,11 @@ export interface BinConfig {
    * Omitted for standard rectangular bins; populated for L-shapes, T-shapes, U-shapes, etc.
    */
   cells?: CellCoord[];
+  /**
+   * Optional custom-fitted tool cutout pockets carved into a solid top deck at zDeck = bodyHeight.
+   * When populated (length > 0), dividers, floor scoops, side notches, and label shelves are suppressed.
+   */
+  cutouts?: CutoutPocket[];
   heightPreset: HeightPreset;
   customU: number;         // Custom Gridfinity 7mm U height (2..12)
   useCustomU: boolean;     // When false, full=6U and half=3U; when true, uses customU
@@ -122,6 +198,7 @@ export type AutofillStrategy = 'balanced' | 'large' | 'compact';
 export interface ProjectState {
   mode: AppMode;
   workflowStep: WorkflowStep;
+  cutoutStep: CutoutWorkflowStep;
   previewMode: PreviewMode;
   bedPresetId: BedPresetId;
   selectedPlateIndex: number;
@@ -139,6 +216,12 @@ export interface ProjectState {
   labelStyle: LabelStyleConfig;
   selectedBinId: string;
   singleBin: BinConfig;
+  cutoutBin: BinConfig;
+  editingDrawerBinId: string | null;
+  partLibrary: TracedPart[];
+  calibrationMatSize: CalibrationMatSize;
+  matScaleFactor: number;
+  showGhostParts: boolean;
   bins: BinConfig[];
   showWireframe: boolean;
   showStackedPreview: boolean;

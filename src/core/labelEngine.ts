@@ -311,7 +311,9 @@ export function generateLabelSheetSvg(
   bins: BinConfig[],
   _style?: LabelStyleConfig,
 ): { svg: string; labelCount: number } {
-  const labeledBins = bins.filter((b) => b.labelText.trim().length > 0);
+  const labeledBins = bins.filter(
+    (b) => !(b.cutouts && b.cutouts.length > 0) && b.labelText.trim().length > 0,
+  );
   const marginMm = 8;
   const gapX = 4;
   const gapY = 5;

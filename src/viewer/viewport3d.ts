@@ -142,7 +142,7 @@ const FRAG_SRC = `
     // driven by exact footprint-tested vCavity so concave exterior crooks stay clean and bright.
     float localZ = vWorldPos.z - (uBoxCenter.z - uBoxHalf.z);
     float binH = uBoxHalf.z * 2.0;
-    float isTallBin = step(14.0, binH) * (1.0 - uIsLabel);
+    float isTallBin = step(14.0, binH) * (1.0 - uIsLabel) * step(0.99, uAlpha);
     float depthRatio = 1.0 - clamp((localZ - 6.0) / max(18.0, binH - 6.0), 0.0, 1.0);
     float belowRim = 1.0 - smoothstep(binH - 6.0, binH - 1.2, localZ);
     float aboveBottom = smoothstep(-0.35, 0.05, n.z);
@@ -1165,8 +1165,9 @@ export class Viewport3D {
         const shadowSig = item.shadowCells
           ? item.shadowCells.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(';')
           : '';
+        const skipCavity = isLabel || Boolean(item.ghost);
         const prev = prevById.get(item.id);
-        if (prev && prev.mesh === item.mesh && prev.shadowSig === shadowSig && prev.isLabel === isLabel) {
+        if (prev && prev.mesh === item.mesh && prev.shadowSig === shadowSig && prev.isLabel === isLabel && prev.ghost === Boolean(item.ghost)) {
           prev.binId = item.binId ?? item.id;
           prev.color = hexToRgb(item.color);
           prev.selected = Boolean(item.selected) && !isLabel;
@@ -1179,7 +1180,7 @@ export class Viewport3D {
           continue;
         }
 
-        const built = buildFlatAndEdgeBuffers(item.mesh, item.shadowCells, isLabel);
+        const built = buildFlatAndEdgeBuffers(item.mesh, item.shadowCells, skipCavity);
         const posBuf = gl.createBuffer()!;
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
         gl.bufferData(gl.ARRAY_BUFFER, built.positions, gl.STATIC_DRAW);

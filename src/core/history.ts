@@ -1,10 +1,13 @@
+import { cloneCutouts } from './polygonOps';
 import type {
   BaseplateConfig,
   BinConfig,
   CellCoord,
   DrawerLayer,
   LabelStyleConfig,
+  Point2D,
   ProjectState,
+  TracedPart,
 } from './types';
 
 export interface HistorySnapshot {
@@ -19,13 +22,24 @@ export interface HistorySnapshot {
   labelStyle: LabelStyleConfig;
   selectedBinId: string;
   singleBin: BinConfig;
+  cutoutBin: BinConfig;
+  editingDrawerBinId: string | null;
+  partLibrary: TracedPart[];
   bins: BinConfig[];
+}
+
+export function cloneTracedPart(part: TracedPart): TracedPart {
+  return {
+    ...part,
+    polygon: part.polygon.map(([x, y]): Point2D => [x, y]),
+  };
 }
 
 export function cloneBin(bin: BinConfig): BinConfig {
   return {
     ...bin,
     cells: bin.cells ? bin.cells.map(([cx, cy]): CellCoord => [cx, cy]) : undefined,
+    cutouts: cloneCutouts(bin.cutouts),
     notches: { ...bin.notches },
     floorScoopSides: { ...bin.floorScoopSides },
   };
@@ -44,6 +58,9 @@ export function captureHistorySnapshot(state: ProjectState): HistorySnapshot {
     labelStyle: { ...state.labelStyle },
     selectedBinId: state.selectedBinId,
     singleBin: cloneBin(state.singleBin),
+    cutoutBin: cloneBin(state.cutoutBin),
+    editingDrawerBinId: state.editingDrawerBinId,
+    partLibrary: state.partLibrary.map(cloneTracedPart),
     bins: state.bins.map(cloneBin),
   };
 }
@@ -59,10 +76,16 @@ export function applyHistorySnapshot(state: ProjectState, snap: HistorySnapshot)
   state.baseplate = { ...snap.baseplate };
   state.labelStyle = { ...snap.labelStyle };
   state.singleBin = cloneBin(snap.singleBin);
+  state.cutoutBin = cloneBin(snap.cutoutBin);
+  state.partLibrary = snap.partLibrary.map(cloneTracedPart);
   state.bins = snap.bins.map(cloneBin);
   state.selectedBinId = state.bins.some((b) => b.id === snap.selectedBinId)
     ? snap.selectedBinId
     : state.bins[0]?.id ?? snap.selectedBinId;
+  state.editingDrawerBinId =
+    snap.editingDrawerBinId && state.bins.some((b) => b.id === snap.editingDrawerBinId)
+      ? snap.editingDrawerBinId
+      : null;
 }
 
 interface HistoryEntry<T> {
