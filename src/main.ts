@@ -192,7 +192,6 @@ class GridfinityStudioApp {
   private settingsMenuOpen = false;
   private shortcutsOpen = false;
   private autofillMenuOpen = false;
-  private focusSelectedBin = false;
   private redrawBinId: string | null = null;
 
   constructor(root: HTMLElement) {
@@ -322,7 +321,6 @@ class GridfinityStudioApp {
     const fresh = createInitialState();
     fresh.mode = keepMode;
     this.state = fresh;
-    this.focusSelectedBin = false;
     this.redrawBinId = null;
     this.packCacheKey = '';
     this.lastUploadSignature = '';
@@ -722,7 +720,6 @@ class GridfinityStudioApp {
       if (this.state.mode === 'single') return;
       this.clearLabelDebounce();
       this.state.mode = 'single';
-      this.focusSelectedBin = false;
       this.closeAllPopovers();
       this.saveState();
       this.renderUI(true);
@@ -841,15 +838,6 @@ class GridfinityStudioApp {
       } else if (e.key === '2') {
         e.preventDefault();
         this.setActiveLayer(1);
-      } else if (lower === 'e') {
-        const hasL2 = getLayerBins(this.state.bins, 1).length > 0;
-        if (hasL2) {
-          e.preventDefault();
-          this.state.explodeLayers = !this.state.explodeLayers;
-          this.saveState();
-          this.renderUI(false);
-          this.showToast(this.state.explodeLayers ? 'Exploded 2-layer view' : 'Seated 2-layer stack');
-        }
       }
     });
 
@@ -884,9 +872,6 @@ class GridfinityStudioApp {
     const prevWasExport = this.state.workflowStep === 'export';
     const nextIsExport = step === 'export';
     this.state.workflowStep = step;
-    if (step !== 'configure') {
-      this.focusSelectedBin = false;
-    }
     this.redrawBinId = null;
     this.autofillMenuOpen = false;
     this.saveState();
@@ -1089,7 +1074,6 @@ class GridfinityStudioApp {
           <div class="shortcut-row"><span>Duplicate tray</span><kbd>D</kbd></div>
           <div class="shortcut-row"><span>Delete tray</span><kbd>Del</kbd></div>
           <div class="shortcut-row"><span>Switch Layer 1 / 2</span><kbd>1</kbd> <kbd>2</kbd></div>
-          <div class="shortcut-row"><span>Explode 2-layer 3D</span><kbd>E</kbd></div>
           <div class="shortcut-row"><span>Close menu</span><kbd>Esc</kbd></div>
         </div>
       </div>
@@ -2888,7 +2872,6 @@ class GridfinityStudioApp {
     this.state.workflowStep = 'configure';
     this.state.activeLayer = 0;
     this.state.previewMode = 'drawer';
-    this.focusSelectedBin = false;
     this.packCacheKey = '';
     this.saveState();
     this.renderUI(true);
@@ -3063,7 +3046,6 @@ class GridfinityStudioApp {
     const placedActive = activeLayerBins.filter((b) => isBinInsideDrawer(b, cols, rows)).length;
     const unplacedActive = activeLayerBins.length - placedActive;
     const stackBannerHtml = this.renderStackIssueBanner();
-    const hasBins = this.state.bins.length > 0;
     const selectedOnLayer = activeLayerBins.find((b) => b.id === this.state.selectedBinId) ?? null;
     if (this.redrawBinId && (!selectedOnLayer || this.redrawBinId !== selectedOnLayer.id)) {
       this.redrawBinId = null;
@@ -3087,26 +3069,7 @@ class GridfinityStudioApp {
               Layer 2
             </button>
           </div>
-          <div class="header-icon-actions" style="gap:4px;">
-            ${
-              layer2Bins.length > 0
-                ? `
-              <button id="btn-explode-layers" type="button" class="soft-chip ${this.state.explodeLayers ? 'active' : ''}" title="Explode Layer 2 vertically in 3D (E)">
-                ${ICONS.layers}
-              </button>
-            `
-                : ''
-            }
-            ${
-              hasBins
-                ? `
-              <button id="btn-focus-selected" type="button" class="soft-chip ${this.focusSelectedBin ? 'active' : ''}" title="Isolate selected bin in 3D">
-                ${this.focusSelectedBin ? 'Drawer' : 'Focus'}
-              </button>
-            `
-                : `<span class="drawer-summary-pct">${fillPct}%</span>`
-            }
-          </div>
+          <span class="drawer-summary-pct">${fillPct}%</span>
         </div>
 
         ${
@@ -3197,16 +3160,6 @@ class GridfinityStudioApp {
     card.querySelector('#btn-fix-stack-issues')?.addEventListener('click', () => this.fixStackValidationIssues());
     card.querySelector('#btn-layer-0')?.addEventListener('click', () => this.setActiveLayer(0));
     card.querySelector('#btn-layer-1')?.addEventListener('click', () => this.setActiveLayer(1));
-    card.querySelector('#btn-explode-layers')?.addEventListener('click', () => {
-      this.state.explodeLayers = !this.state.explodeLayers;
-      this.saveState();
-      this.renderUI(false);
-    });
-    card.querySelector('#btn-focus-selected')?.addEventListener('click', () => {
-      if (!hasBins) return;
-      this.focusSelectedBin = !this.focusSelectedBin;
-      this.renderUI(true);
-    });
 
     if (selectedOnLayer) {
       card.querySelector('#btn-redraw-selected')?.addEventListener('click', () => {
@@ -3260,7 +3213,7 @@ class GridfinityStudioApp {
           this.state.selectedBinId = binId;
           this.redrawBinId = null;
           this.saveState();
-          this.renderUI(this.focusSelectedBin);
+          this.renderUI(false);
         },
         onCreateShapeAt: (x, y, w, h, cells) => {
           this.recordUndo(`Draw ${describeBinShape({ gridX: w, gridY: h, cells })} tray`);
@@ -3671,9 +3624,7 @@ class GridfinityStudioApp {
         ? 'selected'
         : this.state.workflowStep === 'export'
           ? 'plates'
-          : this.state.workflowStep === 'configure' && this.focusSelectedBin && this.state.bins.length > 0
-            ? 'selected'
-            : 'drawer';
+          : 'drawer';
     const showDrawerBins = this.state.workflowStep !== 'plan';
 
     const sceneKey = `${this.state.mode}:${activePreview}:${activePreview === 'plates' ? this.state.bedPresetId : ''}`;
@@ -3708,7 +3659,7 @@ class GridfinityStudioApp {
             .join('|')
         : 'no-bins';
       const bpSig = `${bp.enabled ? 1 : 0}:${bp.style}:${bp.includeSpacers ? 1 : 0}:${bp.spacerAlignment}:${this.state.bedPresetId}`;
-      uploadSignature = `drw|${this.state.drawerCols}x${this.state.drawerRows}:${this.state.drawerWidthMm}x${this.state.drawerDepthMm}|${bpSig}|exp:${this.state.explodeLayers ? 1 : 0}|bins:${showDrawerBins ? 1 : 0}|${placedParts}`;
+      uploadSignature = `drw|${this.state.drawerCols}x${this.state.drawerRows}:${this.state.drawerWidthMm}x${this.state.drawerDepthMm}|${bpSig}|bins:${showDrawerBins ? 1 : 0}|${placedParts}`;
     }
 
     const needsSceneUpload = shouldRefit || uploadSignature !== this.lastUploadSignature;
@@ -3880,7 +3831,7 @@ class GridfinityStudioApp {
               this.state.drawerCols,
               this.state.drawerRows,
               floorZ,
-              this.state.explodeLayers,
+              false,
               supportMap,
             );
             const isL2 = (bin.drawerLayer ?? 0) === 1;
@@ -4158,7 +4109,6 @@ class GridfinityStudioApp {
       this.state.selectedBinId = this.state.bins[0]?.id ?? '';
     }
     if (this.state.bins.length === 0) {
-      this.focusSelectedBin = false;
       this.state.explodeLayers = false;
     }
     this.packCacheKey = '';

@@ -18,6 +18,10 @@ import {
   isDrawerCellsFree,
 } from '../src/ui/drawerGrid';
 import {
+  buildPolyominoNotchRects,
+  buildPolyominoSvgPath,
+} from '../src/ui/polySvg';
+import {
   getCenteredSingleOrigin,
   toggleSingleShapeCell,
 } from '../src/ui/singleShapeGrid';
@@ -414,5 +418,62 @@ describe('Custom Polyomino Gridfinity Trays (L-shapes, T-shapes, U-shapes, Z-sha
     expect(slicedBar.gridX).toBe(1);
     expect(slicedBar.gridY).toBe(1);
     expect(slicedBar.cells).toBeUndefined();
+  });
+
+  it('traces clean closed SVG paths with concentric convex/concave arcs and notches for polyominoes', () => {
+    // 7u stepped polyomino (missing top-left (0,2) and bottom-right (2,0))
+    const stepped7u: CellCoord[] = [
+      [0, 0], [1, 0],
+      [0, 1], [1, 1], [2, 1],
+              [1, 2], [2, 2],
+    ];
+    const cellW = 36;
+    const cellH = 36;
+    const gap = 3;
+    const boxW = 3 * cellW + 2 * gap;
+    const boxH = 3 * cellH + 2 * gap;
+
+    const fillPath = buildPolyominoSvgPath(stepped7u, 3, 3, cellW, cellH, gap, 0, 5, 2.5);
+    expect(fillPath.startsWith('M ')).toBe(true);
+    expect(fillPath.endsWith(' Z')).toBe(true);
+
+    // 7u stepped shape has 8 exterior corners: 6 convex (sweep=0) and 2 concave (sweep=1)
+    const convexArcs = fillPath.match(/A [0-9.]+ [0-9.]+ 0 0 0 /g) ?? [];
+    const concaveArcs = fillPath.match(/A [0-9.]+ [0-9.]+ 0 0 1 /g) ?? [];
+    expect(convexArcs).toHaveLength(6);
+    expect(concaveArcs).toHaveLength(2);
+
+    // Concentric selection stroke (inset=1) stays strictly within [1, box-1]
+    const strokePath = buildPolyominoSvgPath(stepped7u, 3, 3, cellW, cellH, gap, 1, 4, 3.5);
+    const coords = [...strokePath.matchAll(/[ML] ([0-9.]+) ([0-9.]+)/g)].map((m) => [
+      Number(m[1]),
+      Number(m[2]),
+    ]);
+    expect(coords.length).toBeGreaterThan(0);
+    for (const [x, y] of coords) {
+      expect(x).toBeGreaterThanOrEqual(1 - 1e-6);
+      expect(x).toBeLessThanOrEqual(boxW - 1 + 1e-6);
+      expect(y).toBeGreaterThanOrEqual(1 - 1e-6);
+      expect(y).toBeLessThanOrEqual(boxH - 1 + 1e-6);
+    }
+
+    // L-shape has 5 convex and 1 concave corner
+    const lCells: CellCoord[] = [[0, 0], [1, 0], [0, 1]];
+    const lPath = buildPolyominoSvgPath(lCells, 2, 2, cellW, cellH, gap, 0, 5, 2.5);
+    expect(lPath.match(/A [0-9.]+ [0-9.]+ 0 0 0 /g)).toHaveLength(5);
+    expect(lPath.match(/A [0-9.]+ [0-9.]+ 0 0 1 /g)).toHaveLength(1);
+
+    // Notches only appear on enabled walls of length >= 2u
+    const notches = buildPolyominoNotchRects(
+      stepped7u,
+      3,
+      3,
+      cellW,
+      cellH,
+      gap,
+      { north: true, south: false, east: true, west: false },
+    );
+    expect(notches).toHaveLength(2);
+    expect(notches.every((r) => r.width > 0 && r.height > 0)).toBe(true);
   });
 });

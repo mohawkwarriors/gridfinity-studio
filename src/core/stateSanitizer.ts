@@ -345,7 +345,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     drawerUnit,
     autofillStrategy,
     activeLayer,
-    explodeLayers: Boolean(obj.explodeLayers),
+    explodeLayers: false,
     baseplate: sanitizeBaseplate(obj.baseplate),
     labelStyle: sanitizeLabelStyle(obj.labelStyle),
     selectedBinId,

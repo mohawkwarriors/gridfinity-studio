@@ -17,6 +17,12 @@ import {
   pickLabelInscribedRect,
 } from '../core/shapeUtils';
 import type { BinConfig, CellCoord, DrawerLayer } from '../core/types';
+import {
+  createPolyominoSvgShell,
+  measureBoardGrid,
+  populatePolyominoSvg,
+  type BoardGridMetrics,
+} from './polySvg';
 
 export interface RedrawOverrideResult {
   bins: BinConfig[];
@@ -289,6 +295,8 @@ export function applyRedrawOverride(
   return { bins: nextBins, modifiedBinIds, deletedBinIds };
 }
 
+const boardResizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
+
 /**
  * Renders an interactive 2D Gridfinity drawer layout supporting 2-layer stacked planning,
  * click-and-drag freeform polyomino painting (L/T/U/Z/+), drag-to-redraw with neighbor overriding,
@@ -303,6 +311,8 @@ export function renderDrawerGrid(
   callbacks: DrawerGridCallbacks,
   layerOpts: DrawerGridLayerOptions = {},
 ): void {
+  boardResizeObservers.get(container)?.disconnect();
+  boardResizeObservers.delete(container);
   container.innerHTML = '';
 
   const activeLayer: DrawerLayer = layerOpts.activeLayer ?? 0;
@@ -319,6 +329,9 @@ export function renderDrawerGrid(
   const topOccupiedSet = buildOccupiedSet(topBins, cols, rows);
 
   const isDense = cols > 8 || rows > 6;
+  const padPx = isDense ? 4 : 5;
+  const gapPx = isDense ? 2 : 3;
+
   const board = document.createElement('div');
   board.className = isDense ? 'drawer-board dense' : 'drawer-board';
   if (activeLayer === 1) board.classList.add('layer-top-mode');
@@ -328,6 +341,10 @@ export function renderDrawerGrid(
   board.style.aspectRatio = `${cols} / ${rows}`;
 
   const occupiedSet = buildOccupiedSet(layerBins, cols, rows);
+  const coveredSet = buildOccupiedSet(layerBins, cols, rows, redrawModeBin?.id, activeLayer);
+
+  const polyRenderers: Array<(metrics: BoardGridMetrics) => void> = [];
+  const getMetrics = (): BoardGridMetrics => measureBoardGrid(board, cols, rows, padPx, gapPx);
 
   const isCellsValidForActiveLayer = (
     cells: CellCoord[],
@@ -377,11 +394,10 @@ export function renderDrawerGrid(
 
   const pointerToCell = (clientX: number, clientY: number): { x: number; y: number } => {
     const rect = board.getBoundingClientRect();
-    const pad = isDense ? 4 : 5;
-    const innerW = Math.max(1, rect.width - pad * 2);
-    const innerH = Math.max(1, rect.height - pad * 2);
-    const relX = Math.max(0, Math.min(0.9999, (clientX - rect.left - pad) / innerW));
-    const relY = Math.max(0, Math.min(0.9999, (clientY - rect.top - pad) / innerH));
+    const innerW = Math.max(1, rect.width - padPx * 2);
+    const innerH = Math.max(1, rect.height - padPx * 2);
+    const relX = Math.max(0, Math.min(0.9999, (clientX - rect.left - padPx) / innerW));
+    const relY = Math.max(0, Math.min(0.9999, (clientY - rect.top - padPx) / innerH));
     const x = Math.floor(relX * cols);
     const visualRow = Math.floor(relY * rows);
     const y = rows - 1 - visualRow;
@@ -403,8 +419,8 @@ export function renderDrawerGrid(
           affectedIds.add(other.id);
         }
       }
-      board.querySelectorAll<HTMLElement>('[data-bin-id]').forEach((el) => {
-        const id = el.dataset.binId;
+      board.querySelectorAll<Element>('[data-bin-id]').forEach((el) => {
+        const id = el.getAttribute('data-bin-id');
         if (!id) return;
         if (id === dimBinId) el.classList.add('is-resizing');
         else if (affectedIds.has(id)) el.classList.add('will-override');
@@ -420,18 +436,21 @@ export function renderDrawerGrid(
     });
     const previewRect = pickLabelInscribedRect(norm.cells);
 
-    for (const [cx, cy] of rawCells) {
-      const el = document.createElement('div');
-      el.className = 'drawer-drag-cell';
-      if (previewSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
-      if (previewSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
-      if (previewSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
-      if (previewSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
-      el.style.gridColumn = String(cx + 1);
-      el.style.gridRow = String(rows - cy);
-      board.appendChild(el);
-      previewNodes.push(el);
-    }
+    const previewWrap = document.createElement('div');
+    previewWrap.className = 'drawer-drag-poly';
+    previewWrap.style.gridColumn = `${norm.minX + 1} / span ${norm.gridX}`;
+    previewWrap.style.gridRow = `${rows - (norm.minY + norm.gridY) + 1} / span ${norm.gridY}`;
+    const previewSvg = createPolyominoSvgShell('is-preview');
+    populatePolyominoSvg(previewSvg, {
+      localCells: norm.cells,
+      gridX: norm.gridX,
+      gridY: norm.gridY,
+      metrics: getMetrics(),
+      variant: 'preview',
+    });
+    previewWrap.appendChild(previewSvg);
+    board.appendChild(previewWrap);
+    previewNodes.push(previewWrap);
 
     const previewOverlay = document.createElement('div');
     previewOverlay.className = 'shape-label-overlay is-preview';
@@ -556,8 +575,10 @@ export function renderDrawerGrid(
     for (let x = 0; x < cols; x++) {
       const cell = document.createElement('div');
       cell.className = 'drawer-cell';
+      const k = cellKey(x, y);
+      if (coveredSet.has(k)) cell.classList.add('is-covered');
       if (activeLayer === 1 && supportMap) {
-        const sup = supportMap.get(cellKey(x, y));
+        const sup = supportMap.get(k);
         if (sup && sup.canStack) {
           cell.classList.add('stackable-support');
           cell.title = 'Stackable Layer 1 support — drag to draw a Layer 2 tray';
@@ -585,10 +606,13 @@ export function renderDrawerGrid(
       const sup = supportMap?.get(cellKey(dx + getBinCells(b)[0][0], dy + getBinCells(b)[0][1]));
       const stackable = Boolean(sup?.canStack);
       for (const [cx, cy] of getBinCells(b)) {
+        const gx = dx + cx;
+        const gy = dy + cy;
         const ghost = document.createElement('div');
         ghost.className = stackable ? 'drawer-underlay-cell stackable' : 'drawer-underlay-cell blocked';
-        ghost.style.gridColumn = String(dx + cx + 1);
-        ghost.style.gridRow = String(rows - (dy + cy));
+        if (coveredSet.has(cellKey(gx, gy))) ghost.classList.add('is-covered');
+        ghost.style.gridColumn = String(gx + 1);
+        ghost.style.gridRow = String(rows - gy);
         ghost.style.setProperty('--underlay-color', b.color);
         board.appendChild(ghost);
       }
@@ -598,7 +622,7 @@ export function renderDrawerGrid(
   board.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     suppressNextClick = false;
-    const targetEl = e.target as HTMLElement;
+    const targetEl = e.target as Element;
     const startCell = pointerToCell(e.clientX, e.clientY);
     const k = cellKey(startCell.x, startCell.y);
 
@@ -631,9 +655,9 @@ export function renderDrawerGrid(
     }
 
     // 2. Dragging directly from any placed bin on the active layer redraws it (single click still selects)
-    const binEl = targetEl.closest<HTMLElement>('.drawer-bin-tile, .drawer-bin-cell');
+    const binEl = targetEl.closest('.drawer-bin-tile, .drawer-poly-hit');
     if (binEl) {
-      const binId = binEl.dataset.binId;
+      const binId = binEl.getAttribute('data-bin-id');
       if (binId && callbacks.onRedrawBin) {
         const targetBin = layerBins.find((b) => b.id === binId);
         if (targetBin && isBinInsideDrawer(targetBin, cols, rows)) {
@@ -782,6 +806,7 @@ export function renderDrawerGrid(
       : `<span class="tile-label" data-tile-label="${escapeHtml(bin.id)}" style="display:none"></span>`;
 
     const effNotches = clampNotchesForBin(bin, bin.notches);
+    const isSelected = bin.id === selectedBinId;
     const isRedrawTarget = Boolean(redrawModeBin && redrawModeBin.id === bin.id);
 
     if (!isCustomShapeBin(bin)) {
@@ -789,7 +814,7 @@ export function renderDrawerGrid(
       item.type = 'button';
       item.className = 'drawer-bin-tile';
       item.dataset.binId = bin.id;
-      if (bin.id === selectedBinId) item.classList.add('selected');
+      if (isSelected) item.classList.add('selected');
       if (isRedrawTarget) item.classList.add('redraw-target');
       item.style.gridColumn = `${dx + 1} / span ${bin.gridX}`;
       item.style.gridRow = `${rows - (dy + bin.gridY) + 1} / span ${bin.gridY}`;
@@ -827,69 +852,60 @@ export function renderDrawerGrid(
       board.appendChild(item);
     } else {
       const localCells = getBinCells(bin);
-      const localSet = new Set(localCells.map(([cx, cy]) => cellKey(cx, cy)));
       const labelRect = pickLabelInscribedRect(localCells);
       const shapeTag = compactShapeTag(bin);
-      const groupButtons: HTMLButtonElement[] = [];
+      const titleText = `${cleanLabel ? `${cleanLabel} · ` : ''}${describeBinShape(bin)} · ${hTag}`;
 
-      for (const [cx, cy] of localCells) {
-        const hasN = localSet.has(cellKey(cx, cy + 1));
-        const hasS = localSet.has(cellKey(cx, cy - 1));
-        const hasE = localSet.has(cellKey(cx + 1, cy));
-        const hasW = localSet.has(cellKey(cx - 1, cy));
+      const polyWrap = document.createElement('div');
+      polyWrap.className = 'drawer-poly-bin';
+      polyWrap.dataset.binId = bin.id;
+      if (isSelected) polyWrap.classList.add('selected');
+      if (isRedrawTarget) polyWrap.classList.add('redraw-target');
+      polyWrap.style.gridColumn = `${dx + 1} / span ${bin.gridX}`;
+      polyWrap.style.gridRow = `${rows - (dy + bin.gridY) + 1} / span ${bin.gridY}`;
+      polyWrap.style.setProperty('--tile-color', bin.color);
 
-        const longN = !hasN && ((hasW && !localSet.has(cellKey(cx - 1, cy + 1))) || (hasE && !localSet.has(cellKey(cx + 1, cy + 1))));
-        const longS = !hasS && ((hasW && !localSet.has(cellKey(cx - 1, cy - 1))) || (hasE && !localSet.has(cellKey(cx + 1, cy - 1))));
-        const longE = !hasE && ((hasN && !localSet.has(cellKey(cx + 1, cy + 1))) || (hasS && !localSet.has(cellKey(cx + 1, cy - 1))));
-        const longW = !hasW && ((hasN && !localSet.has(cellKey(cx - 1, cy + 1))) || (hasS && !localSet.has(cellKey(cx - 1, cy - 1))));
-
-        const piece = document.createElement('button');
-        piece.type = 'button';
-        piece.className = 'drawer-bin-cell';
-        piece.dataset.binId = bin.id;
-        if (bin.id === selectedBinId) piece.classList.add('selected');
-        if (isRedrawTarget) piece.classList.add('redraw-target');
-        if (hasN) piece.classList.add('join-n');
-        if (hasS) piece.classList.add('join-s');
-        if (hasE) piece.classList.add('join-e');
-        if (hasW) piece.classList.add('join-w');
-
-        piece.style.gridColumn = String(dx + cx + 1);
-        piece.style.gridRow = String(rows - (dy + cy));
-        piece.style.setProperty('--tile-color', bin.color);
-        piece.title = `${cleanLabel ? `${cleanLabel} · ` : ''}${describeBinShape(bin)} · ${hTag}`;
-
-        const notchHtml = [
-          longN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
-          longS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
-          longE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
-          longW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
-        ].join('');
-
-        piece.innerHTML = notchHtml;
-
-        piece.addEventListener('click', (e) => {
+      const svg = createPolyominoSvgShell();
+      svg.addEventListener('click', (e) => {
+        if (!(e.target as Element).closest('.drawer-poly-hit')) return;
+        e.stopPropagation();
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
+        callbacks.onSelectBin(bin.id);
+      });
+      svg.addEventListener('dblclick', (e) => {
+        if (!(e.target as Element).closest('.drawer-poly-hit')) return;
+        e.stopPropagation();
+        callbacks.onEditBin?.(bin.id);
+      });
+      svg.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
           e.stopPropagation();
-          if (suppressNextClick) {
-            suppressNextClick = false;
-            return;
-          }
           callbacks.onSelectBin(bin.id);
-        });
-        piece.addEventListener('dblclick', (e) => {
-          e.stopPropagation();
-          callbacks.onEditBin?.(bin.id);
-        });
-        piece.addEventListener('pointerenter', () => {
-          for (const b of groupButtons) b.classList.add('hovered');
-        });
-        piece.addEventListener('pointerleave', () => {
-          for (const b of groupButtons) b.classList.remove('hovered');
-        });
+        }
+      });
 
-        groupButtons.push(piece);
-        board.appendChild(piece);
-      }
+      polyWrap.appendChild(svg);
+      board.appendChild(polyWrap);
+
+      polyRenderers.push((metrics) => {
+        populatePolyominoSvg(svg, {
+          localCells,
+          gridX: bin.gridX,
+          gridY: bin.gridY,
+          metrics,
+          variant: 'bin',
+          selected: isSelected,
+          redrawTarget: isRedrawTarget,
+          binId: bin.id,
+          title: titleText,
+          interactive: true,
+          effNotches,
+        });
+      });
 
       const labelOverlay = document.createElement('div');
       labelOverlay.className = 'shape-label-overlay';
@@ -908,4 +924,26 @@ export function renderDrawerGrid(
   }
 
   container.appendChild(board);
+
+  if (polyRenderers.length > 0) {
+    const syncAllPolys = () => {
+      const m = getMetrics();
+      for (const render of polyRenderers) render(m);
+    };
+    syncAllPolys();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      let lastW = 0;
+      let lastH = 0;
+      const ro = new ResizeObserver(() => {
+        const rect = board.getBoundingClientRect();
+        if (Math.abs(rect.width - lastW) < 0.5 && Math.abs(rect.height - lastH) < 0.5) return;
+        lastW = rect.width;
+        lastH = rect.height;
+        syncAllPolys();
+      });
+      ro.observe(board);
+      boardResizeObservers.set(container, ro);
+    }
+  }
 }

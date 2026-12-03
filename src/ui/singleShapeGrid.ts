@@ -10,8 +10,15 @@ import {
   pickLabelInscribedRect,
 } from '../core/shapeUtils';
 import type { BinConfig, CellCoord } from '../core/types';
+import {
+  createPolyominoSvgShell,
+  measureBoardGrid,
+  populatePolyominoSvg,
+  type BoardGridMetrics,
+} from './polySvg';
 
 export const SINGLE_SHAPE_GRID_SIZE = 7;
+const singleBoardObservers = new WeakMap<HTMLElement, ResizeObserver>();
 
 export type SingleCellToggleResult =
   | {
@@ -135,9 +142,17 @@ export function renderSingleShapeGrid(
   bin: BinConfig,
   callbacks: SingleShapeGridCallbacks,
 ): void {
+  const prevObserver = singleBoardObservers.get(container);
+  if (prevObserver) {
+    prevObserver.disconnect();
+    singleBoardObservers.delete(container);
+  }
+
   container.innerHTML = '';
 
   const size = SINGLE_SHAPE_GRID_SIZE;
+  const boardPad = 4;
+  const boardGap = 2;
   const board = document.createElement('div');
   board.className = 'drawer-board dense single-shape-board';
   board.style.gridTemplateColumns = `repeat(${size}, 1fr)`;
@@ -151,6 +166,8 @@ export function renderSingleShapeGrid(
   const absCells: CellCoord[] = localCells.map(([cx, cy]) => [ox + cx, oy + cy]);
   const occupiedSet = new Set(absCells.map(([x, y]) => cellKey(x, y)));
   const effNotches = clampNotchesForBin(bin, bin.notches);
+
+  const getMetrics = (): BoardGridMetrics => measureBoardGrid(board, size, size, boardPad, boardGap);
 
   let isDrawing = false;
   let activePointerId: number | null = null;
@@ -168,11 +185,10 @@ export function renderSingleShapeGrid(
 
   const pointerToCell = (clientX: number, clientY: number): { x: number; y: number } => {
     const rect = board.getBoundingClientRect();
-    const pad = 4;
-    const innerW = Math.max(1, rect.width - pad * 2);
-    const innerH = Math.max(1, rect.height - pad * 2);
-    const relX = Math.max(0, Math.min(0.9999, (clientX - rect.left - pad) / innerW));
-    const relY = Math.max(0, Math.min(0.9999, (clientY - rect.top - pad) / innerH));
+    const innerW = Math.max(1, rect.width - boardPad * 2);
+    const innerH = Math.max(1, rect.height - boardPad * 2);
+    const relX = Math.max(0, Math.min(0.9999, (clientX - rect.left - boardPad) / innerW));
+    const relY = Math.max(0, Math.min(0.9999, (clientY - rect.top - boardPad) / innerH));
     const x = Math.floor(relX * size);
     const visualRow = Math.floor(relY * size);
     const y = size - 1 - visualRow;
@@ -185,7 +201,6 @@ export function renderSingleShapeGrid(
 
     board.classList.add('drawing-active');
     const filled = fillInteriorHoles(strokeCells);
-    const filledSet = new Set(filled.map(([x, y]) => cellKey(x, y)));
     const norm = normalizeShapeCells(filled);
     const isCustom = norm.cells.length < norm.gridX * norm.gridY;
     const previewLabel = describeBinShape({
@@ -195,18 +210,21 @@ export function renderSingleShapeGrid(
     });
     const previewRect = pickLabelInscribedRect(norm.cells);
 
-    for (const [cx, cy] of filled) {
-      const el = document.createElement('div');
-      el.className = 'drawer-drag-cell';
-      if (filledSet.has(cellKey(cx, cy + 1))) el.classList.add('join-n');
-      if (filledSet.has(cellKey(cx, cy - 1))) el.classList.add('join-s');
-      if (filledSet.has(cellKey(cx + 1, cy))) el.classList.add('join-e');
-      if (filledSet.has(cellKey(cx - 1, cy))) el.classList.add('join-w');
-      el.style.gridColumn = String(cx + 1);
-      el.style.gridRow = String(size - cy);
-      board.appendChild(el);
-      previewNodes.push(el);
-    }
+    const previewWrap = document.createElement('div');
+    previewWrap.className = 'drawer-drag-poly';
+    previewWrap.style.gridColumn = `${norm.minX + 1} / span ${norm.gridX}`;
+    previewWrap.style.gridRow = `${size - (norm.minY + norm.gridY) + 1} / span ${norm.gridY}`;
+    const previewSvg = createPolyominoSvgShell();
+    populatePolyominoSvg(previewSvg, {
+      localCells: norm.cells,
+      gridX: norm.gridX,
+      gridY: norm.gridY,
+      metrics: getMetrics(),
+      variant: 'preview',
+    });
+    previewWrap.appendChild(previewSvg);
+    board.appendChild(previewWrap);
+    previewNodes.push(previewWrap);
 
     const previewOverlay = document.createElement('div');
     previewOverlay.className = 'shape-label-overlay is-preview';
@@ -271,6 +289,7 @@ export function renderSingleShapeGrid(
     for (let x = 0; x < size; x++) {
       const cellEl = document.createElement('div');
       cellEl.className = 'drawer-cell';
+      if (occupiedSet.has(cellKey(x, y))) cellEl.classList.add('is-covered');
       cellEl.dataset.cellX = String(x);
       cellEl.dataset.cellY = String(y);
       cellEl.style.gridColumn = String(x + 1);
@@ -279,43 +298,31 @@ export function renderSingleShapeGrid(
     }
   }
 
-  // Render active single bin cells seamlessly joined
+  // Render active single bin as a unified SVG polyomino
   const labelRect = pickLabelInscribedRect(localCells);
   const shapeTag = compactShapeTag(bin);
 
-  for (const [ax, ay] of absCells) {
-    const hasN = occupiedSet.has(cellKey(ax, ay + 1));
-    const hasS = occupiedSet.has(cellKey(ax, ay - 1));
-    const hasE = occupiedSet.has(cellKey(ax + 1, ay));
-    const hasW = occupiedSet.has(cellKey(ax - 1, ay));
+  const polyWrap = document.createElement('div');
+  polyWrap.className = 'drawer-poly-bin single-shape-piece selected';
+  polyWrap.style.gridColumn = `${ox + 1} / span ${bin.gridX}`;
+  polyWrap.style.gridRow = `${size - (oy + bin.gridY) + 1} / span ${bin.gridY}`;
+  polyWrap.style.setProperty('--tile-color', bin.color);
 
-    const longN = !hasN && ((hasW && !occupiedSet.has(cellKey(ax - 1, ay + 1))) || (hasE && !occupiedSet.has(cellKey(ax + 1, ay + 1))));
-    const longS = !hasS && ((hasW && !occupiedSet.has(cellKey(ax - 1, ay - 1))) || (hasE && !occupiedSet.has(cellKey(ax + 1, ay - 1))));
-    const longE = !hasE && ((hasN && !occupiedSet.has(cellKey(ax + 1, ay + 1))) || (hasS && !occupiedSet.has(cellKey(ax + 1, ay - 1))));
-    const longW = !hasW && ((hasN && !occupiedSet.has(cellKey(ax - 1, ay + 1))) || (hasS && !occupiedSet.has(cellKey(ax - 1, ay - 1))));
-
-    const piece = document.createElement('div');
-    piece.className = 'drawer-bin-cell single-shape-piece selected';
-    piece.dataset.cellX = String(ax);
-    piece.dataset.cellY = String(ay);
-    if (hasN) piece.classList.add('join-n');
-    if (hasS) piece.classList.add('join-s');
-    if (hasE) piece.classList.add('join-e');
-    if (hasW) piece.classList.add('join-w');
-    piece.style.gridColumn = String(ax + 1);
-    piece.style.gridRow = String(size - ay);
-    piece.style.setProperty('--tile-color', bin.color);
-
-    const notchHtml = [
-      longN && effNotches.north ? '<span class="tile-notch north"></span>' : '',
-      longS && effNotches.south ? '<span class="tile-notch south"></span>' : '',
-      longE && effNotches.east ? '<span class="tile-notch east"></span>' : '',
-      longW && effNotches.west ? '<span class="tile-notch west"></span>' : '',
-    ].join('');
-
-    piece.innerHTML = notchHtml;
-    board.appendChild(piece);
-  }
+  const polySvg = createPolyominoSvgShell();
+  const syncBinSvg = () => {
+    populatePolyominoSvg(polySvg, {
+      localCells,
+      gridX: bin.gridX,
+      gridY: bin.gridY,
+      metrics: getMetrics(),
+      variant: 'bin',
+      selected: true,
+      interactive: false,
+      effNotches,
+    });
+  };
+  polyWrap.appendChild(polySvg);
+  board.appendChild(polyWrap);
 
   const labelOverlay = document.createElement('div');
   labelOverlay.className = 'shape-label-overlay';
@@ -373,4 +380,14 @@ export function renderSingleShapeGrid(
   board.addEventListener('pointercancel', cancelDrag);
 
   container.appendChild(board);
+  syncBinSvg();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => {
+      syncBinSvg();
+      if (isDrawing && strokeCells.length > 1) renderStrokePreview();
+    });
+    observer.observe(board);
+    singleBoardObservers.set(container, observer);
+  }
 }
