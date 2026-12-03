@@ -6,6 +6,8 @@ import type {
   LabelStyleConfig,
 } from './types';
 
+export const MAX_DRAWER_LAYERS = 4;
+
 /** Official Gridfinity dimensional constants (millimeters) */
 export const GF = {
   /** Grid pitch in X and Y */

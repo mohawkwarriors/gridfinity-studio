@@ -13,6 +13,7 @@ export interface HistorySnapshot {
   drawerWidthMm: number;
   drawerDepthMm: number;
   drawerHeightMm: number | null;
+  layerCount: number;
   activeLayer: DrawerLayer;
   baseplate: BaseplateConfig;
   labelStyle: LabelStyleConfig;
@@ -37,6 +38,7 @@ export function captureHistorySnapshot(state: ProjectState): HistorySnapshot {
     drawerWidthMm: state.drawerWidthMm,
     drawerDepthMm: state.drawerDepthMm,
     drawerHeightMm: state.drawerHeightMm,
+    layerCount: state.layerCount,
     activeLayer: state.activeLayer,
     baseplate: { ...state.baseplate },
     labelStyle: { ...state.labelStyle },
@@ -52,6 +54,7 @@ export function applyHistorySnapshot(state: ProjectState, snap: HistorySnapshot)
   state.drawerWidthMm = snap.drawerWidthMm;
   state.drawerDepthMm = snap.drawerDepthMm;
   state.drawerHeightMm = snap.drawerHeightMm;
+  state.layerCount = snap.layerCount;
   state.activeLayer = snap.activeLayer;
   state.baseplate = { ...snap.baseplate };
   state.labelStyle = { ...snap.labelStyle };

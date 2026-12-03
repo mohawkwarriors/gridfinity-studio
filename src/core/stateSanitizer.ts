@@ -4,6 +4,7 @@ import {
   DEFAULT_LABEL_STYLE,
   FILAMENT_COLORS,
   GF,
+  MAX_DRAWER_LAYERS,
   createDefaultBin,
 } from './constants';
 import { MAX_DRAWER_CELLS, computeDrawerFit } from './drawerOptimizer';
@@ -158,7 +159,11 @@ function sanitizeBin(
     drawerX = null;
     drawerY = null;
   }
-  const drawerLayer: DrawerLayer = obj.drawerLayer === 1 ? 1 : 0;
+  const rawLayer = Number(obj.drawerLayer);
+  const drawerLayer: DrawerLayer =
+    Number.isInteger(rawLayer) && rawLayer >= 0 && rawLayer < MAX_DRAWER_LAYERS
+      ? rawLayer
+      : (fallback.drawerLayer ?? 0);
 
   const validLabelSide: LabelSide =
     obj.labelSide === 'auto' ||
@@ -241,6 +246,7 @@ export function createInitialState(): ProjectState {
     drawerHeightMm: null,
     drawerUnit: 'mm',
     autofillStrategy: 'balanced',
+    layerCount: 1,
     activeLayer: 0,
     explodeLayers: false,
     baseplate: { ...DEFAULT_BASEPLATE_CONFIG },
@@ -284,7 +290,6 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     obj.autofillStrategy === 'large' || obj.autofillStrategy === 'compact'
       ? obj.autofillStrategy
       : 'balanced';
-  const activeLayer: DrawerLayer = obj.activeLayer === 1 ? 1 : 0;
 
   const legacyCols = clampInt(obj.drawerCols, 1, MAX_DRAWER_CELLS, fallback.drawerCols);
   const legacyRows = clampInt(obj.drawerRows, 1, MAX_DRAWER_CELLS, fallback.drawerRows);
@@ -324,6 +329,15 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
         })
       : [];
 
+  const maxBinLayer = bins.reduce((m, b) => Math.max(m, b.drawerLayer ?? 0), 0);
+  const minLayers = Math.max(1, maxBinLayer + 1);
+  const layerCount = clampInt(obj.layerCount, minLayers, MAX_DRAWER_LAYERS, minLayers);
+  const rawActiveLayer = Number(obj.activeLayer);
+  const activeLayer: DrawerLayer =
+    Number.isInteger(rawActiveLayer) && rawActiveLayer >= 0 && rawActiveLayer < layerCount
+      ? rawActiveLayer
+      : 0;
+
   const selectedBinId =
     typeof obj.selectedBinId === 'string' && bins.some((b) => b.id === obj.selectedBinId)
       ? obj.selectedBinId
@@ -344,6 +358,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     drawerHeightMm: fit.heightMm,
     drawerUnit,
     autofillStrategy,
+    layerCount,
     activeLayer,
     explodeLayers: false,
     baseplate: sanitizeBaseplate(obj.baseplate),

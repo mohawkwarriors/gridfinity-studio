@@ -16,6 +16,7 @@ import {
   BED_PRESETS,
   BED_PRESET_LIST,
   GF,
+  MAX_DRAWER_LAYERS,
   SPACER_PREVIEW_COLOR,
   computeBinHeights,
   computeOuterFootprint,
@@ -55,7 +56,7 @@ import {
   getBinCellsAt,
   getCellSupportMap,
   getLayerBins,
-  isLayer2CellsValid,
+  isLayerCellsValid,
 } from './core/layerUtils';
 import { packProjectPartsOntoPlates } from './core/platePacker';
 import {
@@ -262,14 +263,15 @@ class GridfinityStudioApp {
 
     this.clearLabelDebounce();
     this.redrawBinId = null;
-    this.recordUndo(layer === 0 ? 'Clear drawer' : 'Clear Layer 2');
+    this.recordUndo(layer === 0 ? 'Clear drawer' : `Clear Layer ${layer + 1}`);
     if (layer === 0) {
       // Clearing bottom layer also removes upper-layer trays that depended on it
       this.state.bins = [];
       this.state.selectedBinId = '';
       this.state.explodeLayers = false;
     } else {
-      this.state.bins = getLayerBins(this.state.bins, 0);
+      // Clearing an upper layer removes trays on that layer and any layers stacked above it
+      this.state.bins = this.state.bins.filter((b) => (b.drawerLayer ?? 0) < layer);
       this.state.explodeLayers = false;
       if (!this.state.bins.some((b) => b.id === this.state.selectedBinId)) {
         this.state.selectedBinId = this.state.bins[0]?.id ?? '';
@@ -278,7 +280,11 @@ class GridfinityStudioApp {
     this.packCacheKey = '';
     this.saveState();
     this.renderUI(false);
-    this.showToast(layer === 0 ? 'Cleared drawer · Ctrl+Z to undo' : 'Cleared Layer 2 · Ctrl+Z to undo');
+    this.showToast(
+      layer === 0
+        ? 'Cleared Layer 1 · Ctrl+Z to undo'
+        : `Cleared Layer ${layer + 1} · Ctrl+Z to undo`,
+    );
   }
 
   private resetSingleBin(): void {
@@ -832,12 +838,12 @@ class GridfinityStudioApp {
           e.preventDefault();
           this.deleteBin(this.getActiveBin().id);
         }
-      } else if (e.key === '1') {
-        e.preventDefault();
-        this.setActiveLayer(0);
-      } else if (e.key === '2') {
-        e.preventDefault();
-        this.setActiveLayer(1);
+      } else if (/^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (idx >= 0 && idx < this.state.layerCount) {
+          e.preventDefault();
+          this.setActiveLayer(idx);
+        }
       }
     });
 
@@ -879,15 +885,56 @@ class GridfinityStudioApp {
   }
 
   private setActiveLayer(layer: DrawerLayer): void {
-    if (this.state.activeLayer === layer) return;
-    this.state.activeLayer = layer;
+    const clamped = Math.max(0, Math.min(this.state.layerCount - 1, Math.round(layer)));
+    if (this.state.activeLayer === clamped) return;
+    this.state.activeLayer = clamped;
     this.redrawBinId = null;
-    const layerBins = getLayerBins(this.state.bins, layer);
+    const layerBins = getLayerBins(this.state.bins, clamped);
     if (layerBins.length > 0 && !layerBins.some((b) => b.id === this.state.selectedBinId)) {
       this.state.selectedBinId = layerBins[0].id;
     }
     this.saveState();
     this.renderUI(false);
+  }
+
+  private addDrawerLayer(): void {
+    if (this.state.layerCount >= MAX_DRAWER_LAYERS) return;
+    const nextCount = this.state.layerCount + 1;
+    this.recordUndo(`Add Layer ${nextCount}`);
+    this.state.layerCount = nextCount;
+    this.state.activeLayer = nextCount - 1;
+    this.redrawBinId = null;
+    this.autofillMenuOpen = false;
+    this.saveState();
+    this.renderUI(false);
+    this.showToast(`Added Layer ${nextCount}`);
+  }
+
+  private removeTopDrawerLayer(): void {
+    if (this.state.layerCount <= 1) return;
+    const removedLayerNum = this.state.layerCount;
+    const nextCount = this.state.layerCount - 1;
+    const removedBinsCount = this.state.bins.filter((b) => (b.drawerLayer ?? 0) >= nextCount).length;
+
+    this.clearLabelDebounce();
+    this.recordUndo(`Remove Layer ${removedLayerNum}`);
+    this.state.layerCount = nextCount;
+    this.state.bins = this.state.bins.filter((b) => (b.drawerLayer ?? 0) < nextCount);
+    this.state.activeLayer = Math.min(this.state.activeLayer, nextCount - 1);
+    this.redrawBinId = null;
+    this.autofillMenuOpen = false;
+    if (!this.state.bins.some((b) => b.id === this.state.selectedBinId)) {
+      const activeBins = getLayerBins(this.state.bins, this.state.activeLayer);
+      this.state.selectedBinId = activeBins[0]?.id ?? this.state.bins[0]?.id ?? '';
+    }
+    this.packCacheKey = '';
+    this.saveState();
+    this.renderUI(false);
+    this.showToast(
+      removedBinsCount > 0
+        ? `Removed Layer ${removedLayerNum} (${removedBinsCount} tray${removedBinsCount === 1 ? '' : 's'}) · Ctrl+Z to undo`
+        : `Removed Layer ${removedLayerNum}`,
+    );
   }
 
   private isLabelSegmentNotched(
@@ -1073,7 +1120,7 @@ class GridfinityStudioApp {
           <div class="shortcut-row"><span>Rotate tray 90°</span><kbd>R</kbd></div>
           <div class="shortcut-row"><span>Duplicate tray</span><kbd>D</kbd></div>
           <div class="shortcut-row"><span>Delete tray</span><kbd>Del</kbd></div>
-          <div class="shortcut-row"><span>Switch Layer 1 / 2</span><kbd>1</kbd> <kbd>2</kbd></div>
+          <div class="shortcut-row"><span>Switch layers</span><kbd>1</kbd>–<kbd>4</kbd></div>
           <div class="shortcut-row"><span>Close menu</span><kbd>Esc</kbd></div>
         </div>
       </div>
@@ -2954,55 +3001,61 @@ class GridfinityStudioApp {
 
     if (issues.length === 0) return;
 
-    this.recordUndo('Fix Layer 2 stack support');
-    const sup = getCellSupportMap(this.state.bins, cols, rows);
-    const supportZMap = new Map<string, number>();
-    for (const [k, info] of sup) {
-      if (info.canStack) supportZMap.set(k, info.stackZ);
-    }
-
+    this.recordUndo('Fix stacked layer support');
     const badIds = new Set(issues.map((i) => i.binId));
     let movedToL1 = 0;
-    let repackedL2 = 0;
+    let repackedUpper = 0;
 
-    if (supportZMap.size > 0) {
-      const l1 = getLayerBins(this.state.bins, 0);
-      const l2 = getLayerBins(this.state.bins, 1);
-      const opt = optimizeDrawerLayout(l2, cols, rows, supportZMap);
-      const fixedL2 = opt.bins.map((b) => {
-        if (b.drawerX !== null && b.drawerY !== null) {
-          if (badIds.has(b.id)) repackedL2++;
-          return b;
-        }
-        // Any still-unplaced L2 bin moves cleanly to Layer 1
-        const openL1 = findOpenLayerSlot(l1, cols, rows, b.gridX, b.gridY, 0, b.id, b.cells);
-        movedToL1++;
-        return {
-          ...b,
-          drawerLayer: 0 as DrawerLayer,
-          drawerX: openL1 ? openL1.x : null,
-          drawerY: openL1 ? openL1.y : null,
-        };
-      });
-      this.state.bins = [...l1, ...fixedL2];
-    } else {
-      for (const b of this.state.bins) {
-        if (!badIds.has(b.id)) continue;
-        const openL1 = findOpenLayerSlot(
-          this.state.bins,
-          cols,
-          rows,
-          b.gridX,
-          b.gridY,
-          0,
-          b.id,
-          b.cells,
-        );
-        b.drawerLayer = 0;
-        b.drawerX = openL1 ? openL1.x : null;
-        b.drawerY = openL1 ? openL1.y : null;
-        movedToL1++;
+    const maxLayer = this.state.bins.reduce((m, b) => Math.max(m, b.drawerLayer ?? 0), 0);
+    let nextBins = getLayerBins(this.state.bins, 0).slice();
+
+    for (let targetLayer = 1; targetLayer <= maxLayer; targetLayer++) {
+      const layerBins = getLayerBins(this.state.bins, targetLayer);
+      if (layerBins.length === 0) continue;
+
+      const sup = getCellSupportMap(nextBins, cols, rows, targetLayer);
+      const supportZMap = new Map<string, number>();
+      for (const [k, info] of sup) {
+        if (info.canStack) supportZMap.set(k, info.stackZ);
       }
+
+      if (supportZMap.size > 0) {
+        const opt = optimizeDrawerLayout(layerBins, cols, rows, supportZMap);
+        for (const b of opt.bins) {
+          if (b.drawerX !== null && b.drawerY !== null) {
+            if (badIds.has(b.id)) repackedUpper++;
+            nextBins.push(b);
+          } else {
+            const openL1 = findOpenLayerSlot(nextBins, cols, rows, b.gridX, b.gridY, 0, b.id, b.cells);
+            movedToL1++;
+            nextBins.push({
+              ...b,
+              drawerLayer: 0,
+              drawerX: openL1 ? openL1.x : null,
+              drawerY: openL1 ? openL1.y : null,
+            });
+          }
+        }
+      } else {
+        for (const b of layerBins) {
+          if (!badIds.has(b.id)) {
+            nextBins.push(b);
+            continue;
+          }
+          const openL1 = findOpenLayerSlot(nextBins, cols, rows, b.gridX, b.gridY, 0, b.id, b.cells);
+          movedToL1++;
+          nextBins.push({
+            ...b,
+            drawerLayer: 0,
+            drawerX: openL1 ? openL1.x : null,
+            drawerY: openL1 ? openL1.y : null,
+          });
+        }
+      }
+    }
+
+    this.state.bins = nextBins;
+    if (movedToL1 > 0 && getLayerBins(this.state.bins, this.state.activeLayer).length === 0) {
       this.state.activeLayer = 0;
     }
 
@@ -3012,23 +3065,22 @@ class GridfinityStudioApp {
     this.showToast(
       movedToL1 > 0
         ? `Moved ${movedToL1} unsupported tray${movedToL1 === 1 ? '' : 's'} to Layer 1`
-        : `Repacked ${repackedL2 || issues.length} Layer 2 tray${repackedL2 === 1 ? '' : 's'} onto stackable support`,
+        : `Repacked ${repackedUpper || issues.length} stacked tray${repackedUpper === 1 ? '' : 's'} onto stackable support`,
     );
   }
 
   /**
-   * Step 2 Right Card: 2-Layer Stacked Drawer Planner (Layer 1 / Layer 2 switcher, 2D Grid, Autofill).
+   * Step 2 Right Card: Multi-Layer Stacked Drawer Planner (dynamic Layer switcher, 2D Grid, Fill & Clear).
    */
   private renderRightDrawerPlanner(card: HTMLElement): void {
     const prevScroll = card.scrollTop;
-    const layer = this.state.activeLayer;
+    const layerCount = Math.max(1, Math.min(MAX_DRAWER_LAYERS, this.state.layerCount));
+    const layer = Math.max(0, Math.min(layerCount - 1, this.state.activeLayer));
     const cols = this.state.drawerCols;
     const rows = this.state.drawerRows;
-    const layer1Bins = getLayerBins(this.state.bins, 0);
-    const layer2Bins = getLayerBins(this.state.bins, 1);
-    const activeLayerBins = layer === 0 ? layer1Bins : layer2Bins;
+    const activeLayerBins = getLayerBins(this.state.bins, layer);
 
-    const supportMap = getCellSupportMap(this.state.bins, cols, rows);
+    const supportMap = layer > 0 ? getCellSupportMap(this.state.bins, cols, rows, layer) : new Map();
     let stackableSupportCells = 0;
     for (const sup of supportMap.values()) {
       if (sup.canStack) stackableSupportCells++;
@@ -3041,16 +3093,11 @@ class GridfinityStudioApp {
       filledCells += getBinOccupiedDrawerCells(b).length;
     }
     const emptyCells = Math.max(0, totalCells - filledCells);
-    const fillPct = totalCells > 0 ? Math.round((filledCells / totalCells) * 100) : 0;
 
     const placedActive = activeLayerBins.filter((b) => isBinInsideDrawer(b, cols, rows)).length;
     const unplacedActive = activeLayerBins.length - placedActive;
     const stackBannerHtml = this.renderStackIssueBanner();
     const selectedOnLayer = activeLayerBins.find((b) => b.id === this.state.selectedBinId) ?? null;
-    if (this.redrawBinId && (!selectedOnLayer || this.redrawBinId !== selectedOnLayer.id)) {
-      this.redrawBinId = null;
-    }
-    const isRedrawingSelected = Boolean(selectedOnLayer && this.redrawBinId === selectedOnLayer.id);
 
     const stratLabels: Record<AutofillStrategy, string> = {
       balanced: 'Balanced',
@@ -3058,51 +3105,53 @@ class GridfinityStudioApp {
       compact: 'Compact',
     };
 
+    const layerButtonsHtml = Array.from({ length: layerCount }, (_, idx) => {
+      const label = layerCount >= 3 ? `L${idx + 1}` : `Layer ${idx + 1}`;
+      return `
+        <button id="btn-layer-${idx}" data-layer-idx="${idx}" type="button" class="${layer === idx ? 'active' : ''}" title="Layer ${idx + 1}" aria-label="Layer ${idx + 1}">
+          ${label}
+        </button>
+      `;
+    }).join('');
+
     card.innerHTML = `
       <div class="card-section drawer-card-body">
         <div class="row-between">
-          <div class="pill-segmented layer-seg" role="group" aria-label="Drawer layer">
-            <button id="btn-layer-0" type="button" class="${layer === 0 ? 'active' : ''}">
-              Layer 1
-            </button>
-            <button id="btn-layer-1" type="button" class="${layer === 1 ? 'active' : ''}">
-              Layer 2
-            </button>
+          <div class="layer-controls">
+            <div class="pill-segmented layer-seg ${layerCount >= 2 ? 'compact-layers' : ''}" role="group" aria-label="Drawer layer">
+              ${layerButtonsHtml}
+            </div>
+            <div class="layer-stepper" role="group" aria-label="Add or remove stacked layers">
+              <button id="btn-layer-remove" type="button" ${layerCount <= 1 ? 'disabled' : ''} title="${layerCount <= 1 ? 'Minimum 1 layer' : `Remove Layer ${layerCount}`}" aria-label="Remove top layer">−</button>
+              <button id="btn-layer-add" type="button" ${layerCount >= MAX_DRAWER_LAYERS ? 'disabled' : ''} title="${layerCount >= MAX_DRAWER_LAYERS ? `Maximum ${MAX_DRAWER_LAYERS} layers` : `Add Layer ${layerCount + 1}`}" aria-label="Add stacked layer">+</button>
+            </div>
           </div>
-          <span class="drawer-summary-pct">${fillPct}%</span>
+          <button
+            id="btn-del-selected"
+            type="button"
+            class="quiet-outline-btn danger-outline drawer-del-tray-btn"
+            ${selectedOnLayer ? '' : 'disabled'}
+            title="${selectedOnLayer ? 'Delete selected tray (Del)' : 'Select a tray to delete'}"
+            aria-label="Delete selected tray"
+          >
+            ${ICONS.trash}<span>Delete</span>
+          </button>
         </div>
 
         ${
-          layer === 1 && stackableSupportCells === 0
-            ? `<div class="inline-note">${ICONS.alert}<span>Add stackable trays (≤10U) on Layer 1 first to unlock Layer 2 stacking.</span></div>`
+          layer > 0 && stackableSupportCells === 0
+            ? `<div class="inline-note">${ICONS.alert}<span>Add stackable trays (≤10U) on Layer ${layer} first to unlock Layer ${layer + 1} stacking.</span></div>`
             : ''
         }
 
         <div id="drawer-grid-mount"></div>
         <p class="drawer-hint">
           ${
-            isRedrawingSelected
-              ? 'Click or drag anywhere on the grid to redraw · Esc to cancel'
-              : layer === 0
-                ? 'Drag empty cells to draw · Drag a bin to redraw over neighbors'
-                : 'Drag stackable cells to stack · Drag a bin to redraw'
+            layer === 0
+              ? 'Drag empty cells to draw · Drag a bin to redraw over neighbors'
+              : 'Drag stackable cells to stack · Drag a bin to redraw'
           }
         </p>
-
-        ${
-          selectedOnLayer
-            ? `
-          <div class="drawer-selected-actions">
-            <button id="btn-redraw-selected" type="button" class="quiet-outline-btn ${isRedrawingSelected ? 'active-redraw' : ''}" title="${isRedrawingSelected ? 'Cancel redraw (Esc)' : 'Redraw selected bin anywhere on the grid'}" aria-pressed="${isRedrawingSelected}">
-              ${ICONS.pencil}<span>${isRedrawingSelected ? 'Cancel Redraw' : 'Redraw'}</span>
-            </button>
-            <button id="btn-del-selected" type="button" class="quiet-outline-btn danger-outline" title="Delete selected bin (Del)" aria-label="Delete selected bin">
-              ${ICONS.trash}<span>Delete Bin</span>
-            </button>
-          </div>
-        `
-            : ''
-        }
 
         ${
           unplacedActive > 0
@@ -3115,24 +3164,24 @@ class GridfinityStudioApp {
         <div class="drawer-action-bar">
           <div class="autofill-split-wrap" id="autofill-split-wrap">
             <div class="autofill-split">
-              <button id="btn-drawer-autofill" type="button" class="btn-autofill-main" ${layer === 1 && stackableSupportCells === 0 ? 'disabled' : ''} title="Autofill ${layer === 0 ? 'Layer 1' : 'Layer 2'} (${stratLabels[this.state.autofillStrategy]})">
-                ${ICONS.sparkles}<span>${emptyCells > 0 ? 'Autofill' : 'Refill'}</span>
+              <button id="btn-drawer-autofill" type="button" class="btn-autofill-main" ${layer > 0 && stackableSupportCells === 0 ? 'disabled' : ''} title="Fill Layer ${layer + 1} (${stratLabels[this.state.autofillStrategy]})">
+                ${ICONS.sparkles}<span>Fill</span>
               </button>
-              <button id="btn-autofill-menu" type="button" class="btn-autofill-caret" aria-label="Autofill options" aria-expanded="${this.autofillMenuOpen}" title="Autofill style: ${stratLabels[this.state.autofillStrategy]}">
+              <button id="btn-autofill-menu" type="button" class="btn-autofill-caret" aria-label="Fill options" aria-expanded="${this.autofillMenuOpen}" title="Fill style: ${stratLabels[this.state.autofillStrategy]}">
                 ${ICONS.chevronDown}
               </button>
             </div>
           </div>
 
-          <button id="btn-drawer-clear" type="button" class="quiet-outline-btn icon-only danger-outline" ${activeLayerBins.length === 0 ? 'disabled' : ''} title="${layer === 0 ? 'Clear all trays from drawer' : 'Clear Layer 2 trays'}" aria-label="${layer === 0 ? 'Clear drawer' : 'Clear Layer 2'}">
-            ${ICONS.trash}
+          <button id="btn-drawer-clear" type="button" class="quiet-outline-btn danger-outline" ${activeLayerBins.length === 0 ? 'disabled' : ''} title="Clear Layer ${layer + 1} trays" aria-label="Clear Layer">
+            ${ICONS.trash}<span>Clear Layer</span>
           </button>
         </div>
 
         ${
           this.autofillMenuOpen
             ? `
-          <div class="autofill-popover autofill-inline-menu" role="menu" aria-label="Autofill style options">
+          <div class="autofill-popover autofill-inline-menu" role="menu" aria-label="Fill style options">
             <div class="export-pop-heading" role="presentation">Fill Style</div>
             <button type="button" role="menuitem" class="af-menu-item ${this.state.autofillStrategy === 'balanced' ? 'active' : ''}" data-af-strat="balanced">Balanced <small>Mixed</small></button>
             <button type="button" role="menuitem" class="af-menu-item ${this.state.autofillStrategy === 'large' ? 'active' : ''}" data-af-strat="large">Large <small>Fewest</small></button>
@@ -3158,20 +3207,18 @@ class GridfinityStudioApp {
     `;
 
     card.querySelector('#btn-fix-stack-issues')?.addEventListener('click', () => this.fixStackValidationIssues());
-    card.querySelector('#btn-layer-0')?.addEventListener('click', () => this.setActiveLayer(0));
-    card.querySelector('#btn-layer-1')?.addEventListener('click', () => this.setActiveLayer(1));
+    card.querySelectorAll<HTMLButtonElement>('[data-layer-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => this.setActiveLayer(Number(btn.dataset.layerIdx)));
+    });
+    card.querySelector('#btn-layer-add')?.addEventListener('click', () => this.addDrawerLayer());
+    card.querySelector('#btn-layer-remove')?.addEventListener('click', () => this.removeTopDrawerLayer());
 
     if (selectedOnLayer) {
-      card.querySelector('#btn-redraw-selected')?.addEventListener('click', () => {
-        this.redrawBinId = this.redrawBinId === selectedOnLayer.id ? null : selectedOnLayer.id;
-        this.renderRightDrawerPlanner(card);
-      });
       card.querySelector('#btn-del-selected')?.addEventListener('click', () => this.deleteBin(selectedOnLayer.id));
     }
 
     card.querySelector('#btn-drawer-autofill')?.addEventListener('click', () => {
       this.autofillMenuOpen = false;
-      this.redrawBinId = null;
       this.runDrawerAutofill(emptyCells === 0);
     });
     card.querySelector('#btn-autofill-menu')?.addEventListener('click', (e) => {
@@ -3186,12 +3233,11 @@ class GridfinityStudioApp {
         this.autofillMenuOpen = false;
         this.saveState();
         this.renderRightDrawerPlanner(card);
-        this.showToast(`Autofill style: ${stratLabels[this.state.autofillStrategy]}`);
+        this.showToast(`Fill style: ${stratLabels[this.state.autofillStrategy]}`);
       });
     });
     card.querySelector('#btn-drawer-refill-all')?.addEventListener('click', () => {
       this.autofillMenuOpen = false;
-      this.redrawBinId = null;
       this.runDrawerAutofill(true);
     });
     card.querySelector('#btn-drawer-clear')?.addEventListener('click', () => {
@@ -3221,10 +3267,10 @@ class GridfinityStudioApp {
           const color = pickNextBinColor(this.state.bins);
           const shapeLabel = describeBinShape({ gridX: w, gridY: h, cells });
 
-          // Layer 2 bins safely default to 3U so two stacked trays match a 6U bin
-          const heightPreset = layer === 1 ? 'half' : cur.heightPreset;
-          const useCustomU = layer === 1 ? false : cur.useCustomU;
-          const customU = layer === 1 ? GF.STANDARD_HALF_U : cur.customU;
+          // Upper layer bins safely default to 3U so stacked trays fit cleanly in standard drawers
+          const heightPreset = layer > 0 ? 'half' : cur.heightPreset;
+          const useCustomU = layer > 0 ? false : cur.useCustomU;
+          const customU = layer > 0 ? GF.STANDARD_HALF_U : cur.customU;
 
           const next = createDefaultBin({
             name: `${shapeLabel} Tray`,
@@ -3557,9 +3603,9 @@ class GridfinityStudioApp {
     const bed = BED_PRESETS[this.state.bedPresetId];
     const maxBedUnits = computeMaxBedUnits(bed);
 
-    const heightPreset = layer === 1 ? 'half' : active.heightPreset;
-    let useCustomU = layer === 1 ? false : active.useCustomU;
-    let customU = layer === 1 ? GF.STANDARD_HALF_U : active.customU;
+    const heightPreset = layer > 0 ? 'half' : active.heightPreset;
+    let useCustomU = layer > 0 ? false : active.useCustomU;
+    let customU = layer > 0 ? GF.STANDARD_HALF_U : active.customU;
     if (fit.maxStandardU !== null && fit.maxStandardU >= 2) {
       const targetU = useCustomU ? customU : heightPreset === 'full' ? GF.STANDARD_FULL_U : GF.STANDARD_HALF_U;
       if (targetU > fit.maxStandardU) {
@@ -3568,18 +3614,18 @@ class GridfinityStudioApp {
       }
     }
 
-    const otherLayerBins = getLayerBins(this.state.bins, layer === 0 ? 1 : 0);
+    const otherLayerBins = this.state.bins.filter((b) => (b.drawerLayer ?? 0) !== layer);
     const activeLayerBins = getLayerBins(this.state.bins, layer);
 
     let supportZMap: Map<string, number> | undefined;
-    if (layer === 1) {
+    if (layer > 0) {
       supportZMap = new Map<string, number>();
-      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows);
+      const sup = getCellSupportMap(this.state.bins, this.state.drawerCols, this.state.drawerRows, layer);
       for (const [k, info] of sup) {
         if (info.canStack) supportZMap.set(k, info.stackZ);
       }
       if (supportZMap.size === 0) {
-        this.showToast('Add stackable trays on Layer 1 first');
+        this.showToast(`Add stackable trays on Layer ${layer} first`);
         return;
       }
     }
@@ -3601,10 +3647,14 @@ class GridfinityStudioApp {
       return;
     }
 
-    this.recordUndo(replaceExisting ? `Refill Layer ${layer + 1}` : `Autofill Layer ${layer + 1}`);
-    this.state.bins = layer === 0 ? [...res.bins, ...otherLayerBins] : [...otherLayerBins, ...res.bins];
-    if (!this.state.bins.some((b) => b.id === this.state.selectedBinId) && this.state.bins.length > 0) {
-      this.state.selectedBinId = res.bins[0]?.id ?? this.state.bins[0].id;
+    this.recordUndo(replaceExisting ? `Refill Layer ${layer + 1}` : `Fill Layer ${layer + 1}`);
+    this.state.bins = [...otherLayerBins, ...res.bins].sort(
+      (a, b) => (a.drawerLayer ?? 0) - (b.drawerLayer ?? 0),
+    );
+    if (res.bins.length > 0 && !res.bins.some((b) => b.id === this.state.selectedBinId)) {
+      this.state.selectedBinId = res.bins[0].id;
+    } else if (!this.state.bins.some((b) => b.id === this.state.selectedBinId) && this.state.bins.length > 0) {
+      this.state.selectedBinId = this.state.bins[0].id;
     }
     this.packCacheKey = '';
     this.saveState();
@@ -3784,13 +3834,20 @@ class GridfinityStudioApp {
     } else {
       const drawerW = this.state.drawerCols * GF.PITCH;
       const drawerD = this.state.drawerRows * GF.PITCH;
-      const supportMap = showDrawerBins
-        ? getCellSupportMap(
+      const supportMapsByLayer = new Map<number, ReturnType<typeof getCellSupportMap>>();
+      const getSupportForLayer = (targetLayer: number) => {
+        let cached = supportMapsByLayer.get(targetLayer);
+        if (!cached) {
+          cached = getCellSupportMap(
             this.state.bins,
             this.state.drawerCols,
             this.state.drawerRows,
-          )
-        : new Map();
+            targetLayer,
+          );
+          supportMapsByLayer.set(targetLayer, cached);
+        }
+        return cached;
+      };
 
       if (needsSceneUpload) {
         // 1. Optional baseplate tiles & exact-fit drawer spacers at z = 0
@@ -3819,12 +3876,13 @@ class GridfinityStudioApp {
           });
         }
 
-        // 2. Placed Layer 1 & Layer 2 bins (shown in Step 2 Design Bins, hidden in Step 1 Drawer Size)
+        // 2. Placed stacked drawer bins (shown in Step 2 Design Bins, hidden in Step 1 Drawer Size)
         if (showDrawerBins) {
           for (const bin of this.state.bins) {
             if (!isBinInsideDrawer(bin, this.state.drawerCols, this.state.drawerRows)) continue;
             const cx = (bin.drawerX! + bin.gridX / 2) * GF.PITCH;
             const cy = (bin.drawerY! + bin.gridY / 2) * GF.PITCH;
+            const binLayer = bin.drawerLayer ?? 0;
             const seated = computeBinDrawerZ(
               bin,
               this.state.bins,
@@ -3832,9 +3890,9 @@ class GridfinityStudioApp {
               this.state.drawerRows,
               floorZ,
               false,
-              supportMap,
+              binLayer > 0 ? getSupportForLayer(binLayer) : undefined,
             );
-            const isL2 = (bin.drawerLayer ?? 0) === 1;
+            const isUpperLayer = binLayer > 0;
             pushBinSceneItems(
               bin.id,
               bin,
@@ -3843,7 +3901,7 @@ class GridfinityStudioApp {
               seated.z,
               false,
               bin.id === this.state.selectedBinId,
-              !isL2 && !bp.enabled,
+              !isUpperLayer && !bp.enabled,
             );
           }
         }
@@ -3895,11 +3953,12 @@ class GridfinityStudioApp {
                 b.id,
                 0,
               )
-            : isLayer2CellsValid(
+            : isLayerCellsValid(
                 this.state.bins,
                 this.state.drawerCols,
                 this.state.drawerRows,
                 candidateCells,
+                layer,
                 b.id,
               ).valid;
 
@@ -3949,11 +4008,12 @@ class GridfinityStudioApp {
       const fitsHere =
         layer === 0
           ? isDrawerCellsFree(this.state.bins, this.state.drawerCols, this.state.drawerRows, absAtSame, bin.id, 0)
-          : isLayer2CellsValid(
+          : isLayerCellsValid(
               this.state.bins,
               this.state.drawerCols,
               this.state.drawerRows,
               absAtSame,
+              layer,
               bin.id,
             ).valid;
 
@@ -4022,11 +4082,12 @@ class GridfinityStudioApp {
               bin.id,
               0,
             )
-          : isLayer2CellsValid(
+          : isLayerCellsValid(
               this.state.bins,
               this.state.drawerCols,
               this.state.drawerRows,
               rectCells,
+              layer,
               bin.id,
             ).valid;
 

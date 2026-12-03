@@ -318,15 +318,15 @@ export function renderDrawerGrid(
   const activeLayer: DrawerLayer = layerOpts.activeLayer ?? 0;
   const allBins = layerOpts.allBins ?? bins;
   const layerBins = allBins.filter((b) => (b.drawerLayer ?? 0) === activeLayer);
-  const bottomBins = allBins.filter((b) => (b.drawerLayer ?? 0) === 0);
-  const topBins = allBins.filter((b) => (b.drawerLayer ?? 0) === 1);
+  const belowBins = activeLayer > 0 ? allBins.filter((b) => (b.drawerLayer ?? 0) === activeLayer - 1) : [];
+  const aboveBins = allBins.filter((b) => (b.drawerLayer ?? 0) === activeLayer + 1);
   const redrawModeBin = layerOpts.redrawBinId
     ? layerBins.find((b) => b.id === layerOpts.redrawBinId) ?? null
     : null;
 
   const supportMap: Map<string, CellSupportInfo> | null =
-    activeLayer === 1 ? getCellSupportMap(allBins, cols, rows) : null;
-  const topOccupiedSet = buildOccupiedSet(topBins, cols, rows);
+    activeLayer > 0 ? getCellSupportMap(allBins, cols, rows, activeLayer) : null;
+  const aboveOccupiedSet = buildOccupiedSet(aboveBins, cols, rows);
 
   const isDense = cols > 8 || rows > 6;
   const padPx = isDense ? 4 : 5;
@@ -334,7 +334,7 @@ export function renderDrawerGrid(
 
   const board = document.createElement('div');
   board.className = isDense ? 'drawer-board dense' : 'drawer-board';
-  if (activeLayer === 1) board.classList.add('layer-top-mode');
+  if (activeLayer > 0) board.classList.add('layer-top-mode');
   if (redrawModeBin) board.classList.add('redraw-mode');
   board.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
   board.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
@@ -482,7 +482,7 @@ export function renderDrawerGrid(
     if (!allowOverride && occupiedSet.has(k)) return false;
     if (strokeSet.has(k)) return true;
 
-    if (activeLayer === 1 && supportMap) {
+    if (activeLayer > 0 && supportMap) {
       const sup = supportMap.get(k);
       if (!sup || !sup.canStack) return false;
       if (strokeAnchorZ !== null && Math.abs(sup.stackZ - strokeAnchorZ) > 0.05) return false;
@@ -577,16 +577,16 @@ export function renderDrawerGrid(
       cell.className = 'drawer-cell';
       const k = cellKey(x, y);
       if (coveredSet.has(k)) cell.classList.add('is-covered');
-      if (activeLayer === 1 && supportMap) {
+      if (activeLayer > 0 && supportMap) {
         const sup = supportMap.get(k);
         if (sup && sup.canStack) {
           cell.classList.add('stackable-support');
-          cell.title = 'Stackable Layer 1 support — drag to draw a Layer 2 tray';
+          cell.title = `Stackable Layer ${activeLayer} support — drag to draw a Layer ${activeLayer + 1} tray`;
         } else {
           cell.classList.add('blocked-support');
           cell.title = sup
-            ? 'Blocked — Layer 1 tray below is Full height or non-stackable'
-            : 'No Layer 1 tray underneath';
+            ? `Blocked — Layer ${activeLayer} tray below is too tall or non-stackable`
+            : `No Layer ${activeLayer} tray underneath`;
         }
       }
       cell.dataset.x = String(x);
@@ -597,9 +597,9 @@ export function renderDrawerGrid(
     }
   }
 
-  // On Layer 2, render muted ghost silhouettes of Layer 1 trays underneath for spatial orientation
-  if (activeLayer === 1) {
-    for (const b of bottomBins) {
+  // On upper layers, render muted ghost silhouettes of the layer directly beneath for spatial orientation
+  if (activeLayer > 0) {
+    for (const b of belowBins) {
       if (!isBinInsideDrawer(b, cols, rows)) continue;
       const dx = b.drawerX!;
       const dy = b.drawerY!;
@@ -628,7 +628,7 @@ export function renderDrawerGrid(
 
     // 1. Explicit Redraw Mode (triggered from Redraw button): click/drag anywhere to redraw redrawModeBin
     if (redrawModeBin && callbacks.onRedrawBin) {
-      if (activeLayer === 1 && supportMap) {
+      if (activeLayer > 0 && supportMap) {
         const sup = supportMap.get(k);
         if (!sup || !sup.canStack) return;
         strokeAnchorZ = sup.stackZ;
@@ -674,7 +674,7 @@ export function renderDrawerGrid(
 
     // 3. Draw a brand new bin starting on an empty cell
     if (occupiedSet.has(k)) return;
-    if (activeLayer === 1 && supportMap) {
+    if (activeLayer > 0 && supportMap) {
       const sup = supportMap.get(k);
       if (!sup || !sup.canStack) return;
       strokeAnchorZ = sup.stackZ;
@@ -710,7 +710,7 @@ export function renderDrawerGrid(
       const startKey = cellKey(startCell.x, startCell.y);
       redrawPending = null;
 
-      if (activeLayer === 1 && supportMap) {
+      if (activeLayer > 0 && supportMap) {
         const sup = supportMap.get(startKey);
         if (!sup || !sup.canStack) {
           cancelDrag();
@@ -797,8 +797,8 @@ export function renderDrawerGrid(
     const hTag = `${resolveBinHeightU(bin)}U`;
 
     const hasUpperOverlay =
-      activeLayer === 0 &&
-      getBinOccupiedDrawerCells(bin).some(([gx, gy]) => topOccupiedSet.has(cellKey(gx, gy)));
+      aboveOccupiedSet.size > 0 &&
+      getBinOccupiedDrawerCells(bin).some(([gx, gy]) => aboveOccupiedSet.has(cellKey(gx, gy)));
 
     const cleanLabel = (bin.labelText ?? '').trim();
     const safeLabelHtml = cleanLabel

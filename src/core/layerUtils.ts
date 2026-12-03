@@ -30,14 +30,14 @@ export interface StackValidationIssue {
 }
 
 /**
- * Returns bins belonging to the requested drawer layer (0 = Bottom, 1 = Top).
+ * Returns bins belonging to the requested drawer layer (0 = Layer 1, 1 = Layer 2, ...).
  */
 export function getLayerBins(bins: BinConfig[], layer: DrawerLayer): BinConfig[] {
   return bins.filter((b) => (b.drawerLayer ?? 0) === layer);
 }
 
 /**
- * Determines whether a Layer 1 bin can accept a stacked Layer 2 bin on top of it.
+ * Determines whether a bin can accept a stacked bin on the layer directly above it.
  * - Must have `stackable: true`.
  * - Any stackable 7mm U bin <= 10U can be stacked on.
  */
@@ -47,30 +47,70 @@ export function canBinSupportUpperLayer(bin: BinConfig): boolean {
 }
 
 /**
- * Maps every Layer 1 occupied drawer cell `"x,y"` to its support metadata for Layer 2 placement.
+ * Maps every occupied drawer cell `"x,y"` directly beneath `targetLayer` (default `1` = Layer 2)
+ * to its cumulative support metadata (`topZ`, `stackZ`, `canStack`) relative to `baseplateFloorZ`.
  */
 export function getCellSupportMap(
   bins: BinConfig[],
   cols: number,
   rows: number,
+  targetLayer: DrawerLayer = 1,
 ): Map<string, CellSupportInfo> {
-  const map = new Map<string, CellSupportInfo>();
-  for (const bin of bins) {
-    if ((bin.drawerLayer ?? 0) !== 0) continue;
-    if (!isBinInsideDrawer(bin, cols, rows)) continue;
-    const { totalHeight } = computeBinHeights(bin);
-    const canStack = canBinSupportUpperLayer(bin);
-    const stackZ = Math.round((totalHeight - GF.STACK_OVERLAP) * 100) / 100;
-    for (const [gx, gy] of getBinOccupiedDrawerCells(bin)) {
-      map.set(cellKey(gx, gy), {
-        binId: bin.id,
-        topZ: totalHeight,
-        stackZ,
-        canStack,
-      });
+  if (targetLayer <= 0) return new Map();
+
+  let prevMap = new Map<string, CellSupportInfo>();
+
+  for (let layer = 0; layer < targetLayer; layer++) {
+    const nextMap = new Map<string, CellSupportInfo>();
+    for (const bin of bins) {
+      if ((bin.drawerLayer ?? 0) !== layer) continue;
+      if (!isBinInsideDrawer(bin, cols, rows)) continue;
+      const { totalHeight } = computeBinHeights(bin);
+      const absCells = getBinOccupiedDrawerCells(bin);
+
+      let baseZ = 0;
+      let prevSupported = true;
+      if (layer > 0) {
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (const [gx, gy] of absCells) {
+          const sup = prevMap.get(cellKey(gx, gy));
+          if (!sup || !sup.canStack) {
+            prevSupported = false;
+            if (sup) {
+              minZ = Math.min(minZ, sup.stackZ);
+              maxZ = Math.max(maxZ, sup.stackZ);
+            }
+          } else {
+            minZ = Math.min(minZ, sup.stackZ);
+            maxZ = Math.max(maxZ, sup.stackZ);
+          }
+        }
+        const uneven =
+          prevSupported && Number.isFinite(minZ) && Number.isFinite(maxZ) && Math.abs(maxZ - minZ) > 0.05;
+        if (uneven) prevSupported = false;
+        const fallbackStackZ =
+          layer * (GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP);
+        baseZ = Number.isFinite(maxZ) ? maxZ : fallbackStackZ;
+      }
+
+      const topZ = Math.round((baseZ + totalHeight) * 100) / 100;
+      const stackZ = Math.round((topZ - GF.STACK_OVERLAP) * 100) / 100;
+      const canStack = prevSupported && canBinSupportUpperLayer(bin);
+
+      for (const [gx, gy] of absCells) {
+        nextMap.set(cellKey(gx, gy), {
+          binId: bin.id,
+          topZ,
+          stackZ,
+          canStack,
+        });
+      }
     }
+    prevMap = nextMap;
   }
-  return map;
+
+  return prevMap;
 }
 
 /**
@@ -96,11 +136,53 @@ export function buildLayerOccupiedSet(
 }
 
 /**
- * Validates that a set of absolute drawer cells can legally host a Layer 2 bin:
+ * Validates that a set of absolute drawer cells can legally host a stacked bin on `targetLayer` (>= 1):
  * - In bounds of `[0..cols-1, 0..rows-1]`
- * - Free on Layer 2 (ignoring `ignoreBinId`)
- * - Every cell sits on a stackable Layer 1 bin
- * - All supporting Layer 1 cells share a uniform `stackZ` (within 0.05 mm)
+ * - Free on `targetLayer` (ignoring `ignoreBinId`)
+ * - Every cell sits on a stackable bin on `targetLayer - 1`
+ * - All supporting cells share a uniform `stackZ` (within 0.05 mm)
+ */
+export function isLayerCellsValid(
+  bins: BinConfig[],
+  cols: number,
+  rows: number,
+  cells: CellCoord[],
+  targetLayer: DrawerLayer = 1,
+  ignoreBinId?: string,
+  precomputedSupport?: Map<string, CellSupportInfo>,
+): { valid: boolean; stackZ: number | null; reason?: 'bounds' | 'overlap' | 'unsupported' | 'uneven' } {
+  if (cells.length === 0) return { valid: false, stackZ: null, reason: 'bounds' };
+  const occupied = buildLayerOccupiedSet(bins, cols, rows, targetLayer, ignoreBinId);
+  const supportMap =
+    targetLayer > 0 ? (precomputedSupport ?? getCellSupportMap(bins, cols, rows, targetLayer)) : null;
+
+  let expectedZ: number | null = null;
+  for (const [x, y] of cells) {
+    if (x < 0 || y < 0 || x >= cols || y >= rows) {
+      return { valid: false, stackZ: null, reason: 'bounds' };
+    }
+    const k = cellKey(x, y);
+    if (occupied.has(k)) {
+      return { valid: false, stackZ: null, reason: 'overlap' };
+    }
+    if (supportMap) {
+      const sup = supportMap.get(k);
+      if (!sup || !sup.canStack) {
+        return { valid: false, stackZ: null, reason: 'unsupported' };
+      }
+      if (expectedZ === null) {
+        expectedZ = sup.stackZ;
+      } else if (Math.abs(sup.stackZ - expectedZ) > 0.05) {
+        return { valid: false, stackZ: null, reason: 'uneven' };
+      }
+    }
+  }
+
+  return { valid: true, stackZ: expectedZ };
+}
+
+/**
+ * Backwards-compatible helper validating cells specifically on Layer 2 (`targetLayer = 1`).
  */
 export function isLayer2CellsValid(
   bins: BinConfig[],
@@ -110,35 +192,11 @@ export function isLayer2CellsValid(
   ignoreBinId?: string,
   precomputedSupport?: Map<string, CellSupportInfo>,
 ): { valid: boolean; stackZ: number | null; reason?: 'bounds' | 'overlap' | 'unsupported' | 'uneven' } {
-  if (cells.length === 0) return { valid: false, stackZ: null, reason: 'bounds' };
-  const occupiedL2 = buildLayerOccupiedSet(bins, cols, rows, 1, ignoreBinId);
-  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows);
-
-  let expectedZ: number | null = null;
-  for (const [x, y] of cells) {
-    if (x < 0 || y < 0 || x >= cols || y >= rows) {
-      return { valid: false, stackZ: null, reason: 'bounds' };
-    }
-    const k = cellKey(x, y);
-    if (occupiedL2.has(k)) {
-      return { valid: false, stackZ: null, reason: 'overlap' };
-    }
-    const sup = supportMap.get(k);
-    if (!sup || !sup.canStack) {
-      return { valid: false, stackZ: null, reason: 'unsupported' };
-    }
-    if (expectedZ === null) {
-      expectedZ = sup.stackZ;
-    } else if (Math.abs(sup.stackZ - expectedZ) > 0.05) {
-      return { valid: false, stackZ: null, reason: 'uneven' };
-    }
-  }
-
-  return { valid: true, stackZ: expectedZ };
+  return isLayerCellsValid(bins, cols, rows, cells, 1, ignoreBinId, precomputedSupport);
 }
 
 /**
- * Finds an open drawer slot on `layer` (for Layer 2, enforces stackable uniform support).
+ * Finds an open drawer slot on `layer` (for upper layers `> 0`, enforces stackable uniform support).
  */
 export function findOpenLayerSlot(
   bins: BinConfig[],
@@ -151,7 +209,7 @@ export function findOpenLayerSlot(
   localCells?: CellCoord[],
 ): { x: number; y: number } | null {
   const occupied = buildLayerOccupiedSet(bins, cols, rows, layer, ignoreBinId);
-  const supportMap = layer === 1 ? getCellSupportMap(bins, cols, rows) : null;
+  const supportMap = layer > 0 ? getCellSupportMap(bins, cols, rows, layer) : null;
 
   const shapeCells: CellCoord[] =
     localCells && localCells.length > 0
@@ -196,7 +254,7 @@ export function findOpenLayerSlot(
 
 /**
  * Computes the safe world Z seating offset (in mm) for any bin in the 3D Drawer view.
- * Guaranteed finite (never NaN) even if a Layer 2 bin has been orphaned from Layer 1 support.
+ * Guaranteed finite (never NaN) even if an upper-layer bin has been orphaned from support below.
  */
 export function computeBinDrawerZ(
   bin: BinConfig,
@@ -207,13 +265,14 @@ export function computeBinDrawerZ(
   explodeLayers: boolean,
   precomputedSupport?: Map<string, CellSupportInfo>,
 ): { z: number; supported: boolean; uneven: boolean } {
-  if ((bin.drawerLayer ?? 0) === 0) {
+  const layer = bin.drawerLayer ?? 0;
+  if (layer <= 0) {
     return { z: baseplateFloorZ, supported: true, uneven: false };
   }
 
-  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows);
+  const supportMap = precomputedSupport ?? getCellSupportMap(bins, cols, rows, layer);
   const absCells = getBinOccupiedDrawerCells(bin);
-  const explodeOffset = explodeLayers ? GF.EXPLODE_GAP_MM : 0;
+  const explodeOffset = explodeLayers ? GF.EXPLODE_GAP_MM * layer : 0;
 
   let minZ = Infinity;
   let maxZ = -Infinity;
@@ -233,7 +292,8 @@ export function computeBinDrawerZ(
     }
   }
 
-  const fallbackStackZ = GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP;
+  const fallbackStackZ =
+    layer * (GF.STANDARD_HALF_U * GF.UNIT_Z + GF.LIP_HEIGHT - GF.STACK_OVERLAP);
 
   const baseStackZ = Number.isFinite(maxZ) ? maxZ : fallbackStackZ;
   const uneven = allSupported && Number.isFinite(minZ) && Number.isFinite(maxZ) && Math.abs(maxZ - minZ) > 0.05;
@@ -246,7 +306,7 @@ export function computeBinDrawerZ(
 }
 
 /**
- * Validates all placed Layer 2 bins for support integrity and drawer height clearance.
+ * Validates all placed bins across all layers for support integrity and drawer height clearance.
  */
 export function computeStackValidationIssues(
   bins: BinConfig[],
@@ -256,14 +316,23 @@ export function computeStackValidationIssues(
   baseplateFloorZ: number,
 ): StackValidationIssue[] {
   const issues: StackValidationIssue[] = [];
-  const supportMap = getCellSupportMap(bins, cols, rows);
-  const supportHint = 'stackable bottom-layer trays (≤10U) underneath';
+  const supportCache = new Map<number, Map<string, CellSupportInfo>>();
+  const getSupportForLayer = (layer: number): Map<string, CellSupportInfo> => {
+    let cached = supportCache.get(layer);
+    if (!cached) {
+      cached = getCellSupportMap(bins, cols, rows, layer);
+      supportCache.set(layer, cached);
+    }
+    return cached;
+  };
 
   for (const bin of bins) {
     if (!isBinInsideDrawer(bin, cols, rows)) continue;
     const { totalHeight } = computeBinHeights(bin);
+    const layer = bin.drawerLayer ?? 0;
 
-    if ((bin.drawerLayer ?? 0) === 1) {
+    if (layer > 0) {
+      const supportMap = getSupportForLayer(layer);
       const seated = computeBinDrawerZ(bin, bins, cols, rows, baseplateFloorZ, false, supportMap);
       if (!seated.supported) {
         issues.push({
@@ -271,8 +340,8 @@ export function computeStackValidationIssues(
           binName: bin.name,
           kind: seated.uneven ? 'uneven' : 'unsupported',
           message: seated.uneven
-            ? `${bin.name} spans uneven bottom-layer heights.`
-            : `${bin.name} needs ${supportHint}.`,
+            ? `${bin.name} spans uneven Layer ${layer} heights.`
+            : `${bin.name} needs stackable Layer ${layer} trays (≤10U) underneath.`,
         });
       }
       if (drawerHeightMm !== null && seated.z + totalHeight > drawerHeightMm + 0.05) {

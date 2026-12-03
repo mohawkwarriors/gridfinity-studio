@@ -337,7 +337,7 @@ export function generateLabelSheetSvg(
     const w = computePrintableLabelWidthMm(bin);
     const copies = Math.max(1, bin.quantity);
     const display = bin.labelText.trim().toUpperCase();
-    const meta = `${describeBinShape(bin)} · ${bin.drawerLayer === 1 ? 'L2' : 'L1'}`;
+    const meta = `${describeBinShape(bin)} · L${(bin.drawerLayer ?? 0) + 1}`;
 
     for (let c = 0; c < copies; c++) {
       if (cursorX + w > pageWidthMm - marginMm + 0.01 && cursorX > marginMm) {

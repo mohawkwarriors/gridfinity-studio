@@ -12,8 +12,9 @@ import {
   createDrawerBinFromSingle,
   getCellSupportMap,
   isLayer2CellsValid,
+  isLayerCellsValid,
 } from '../src/core/layerUtils';
-import { createInitialState } from '../src/core/stateSanitizer';
+import { createInitialState, sanitizeProjectState } from '../src/core/stateSanitizer';
 
 describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
   it('validates Layer 2 support strictly on stackable <=10U Layer 1 trays with uniform Z', () => {
@@ -275,5 +276,50 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
     expect(unplaced.placed).toBe(false);
     expect(unplaced.bin.drawerX).toBeNull();
     expect(unplaced.bin.drawerY).toBeNull();
+  });
+
+  it('defaults to 1 layer and supports dynamic multi-layer stacking (Layer 1 -> 2 -> 3) with Undo/Redo', () => {
+    const initial = createInitialState();
+    expect(initial.layerCount).toBe(1);
+    expect(initial.activeLayer).toBe(0);
+
+    // Sanitizing a saved project with bins on Layer 3 automatically expands layerCount to >= 3
+    const sanitized = sanitizeProjectState({
+      layerCount: 1,
+      activeLayer: 2,
+      bins: [
+        { id: 'b1', gridX: 2, gridY: 2, heightPreset: 'half', stackable: true, drawerX: 0, drawerY: 0, drawerLayer: 0 },
+        { id: 'b2', gridX: 2, gridY: 2, heightPreset: 'half', stackable: true, drawerX: 0, drawerY: 0, drawerLayer: 1 },
+        { id: 'b3', gridX: 2, gridY: 2, heightPreset: 'half', stackable: true, drawerX: 0, drawerY: 0, drawerLayer: 2 },
+      ],
+    });
+    expect(sanitized.layerCount).toBe(3);
+    expect(sanitized.activeLayer).toBe(2);
+
+    // Cumulative Z for 3 stacked 3U trays (each step = 25.4 - 4.3 = 21.1 mm)
+    const l3 = sanitized.bins[2];
+    const seatedL3 = computeBinDrawerZ(l3, sanitized.bins, 6, 4, 0, false);
+    expect(seatedL3.supported).toBe(true);
+    expect(seatedL3.z).toBeCloseTo(42.2, 2);
+
+    // Layer 3 cell validation checks Layer 2 support
+    const validL3 = isLayerCellsValid(sanitized.bins, 6, 4, [[0, 0], [1, 0]], 2, l3.id);
+    expect(validL3.valid).toBe(true);
+    expect(validL3.stackZ).toBeCloseTo(42.2, 2);
+    const invalidL3 = isLayerCellsValid(sanitized.bins, 6, 4, [[4, 0]], 2);
+    expect(invalidL3.valid).toBe(false);
+    expect(invalidL3.reason).toBe('unsupported');
+
+    // Undo/Redo preserves layerCount changes
+    const history = new HistoryManager<ReturnType<typeof captureHistorySnapshot>>(20);
+    const state = createInitialState();
+    history.record(captureHistorySnapshot(state), 'Add Layer 2');
+    state.layerCount = 2;
+    state.activeLayer = 1;
+    const undone = history.undo(captureHistorySnapshot(state));
+    expect(undone).not.toBeNull();
+    applyHistorySnapshot(state, undone!.snapshot);
+    expect(state.layerCount).toBe(1);
+    expect(state.activeLayer).toBe(0);
   });
 });

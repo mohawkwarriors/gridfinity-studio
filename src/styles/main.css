@@ -1370,35 +1370,31 @@ input:focus-visible,
   padding-top: 12px;
 }
 
-.drawer-selected-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.quiet-outline-btn.active-redraw {
-  background: rgba(184, 85, 44, 0.12);
-  border-color: #b8552c;
-  color: #8f3b19;
-  font-weight: 600;
+.drawer-del-tray-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  flex-shrink: 0;
 }
 
 .drawer-action-bar {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
   padding-top: 2px;
   min-width: 0;
 }
 
-.drawer-action-bar .quiet-outline-btn:not(.icon-only) {
-  padding: 0 9px;
-  flex-shrink: 0;
+.drawer-action-bar .quiet-outline-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .autofill-split-wrap {
   position: relative;
-  flex: 1;
   min-width: 0;
 }
 
@@ -1703,7 +1699,14 @@ input:focus-visible,
   line-height: 1.42;
 }
 
-/* 2-Layer Stacked Drawer Planner */
+/* Stacked Drawer Layers */
+.layer-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .layer-seg {
   padding: 2px;
 }
@@ -1714,6 +1717,51 @@ input:focus-visible,
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.layer-seg.compact-layers button {
+  padding: 4px 7px;
+  font-size: 11px;
+}
+
+.layer-stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 999px;
+  background: #ece7de;
+  padding: 2px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.layer-stepper button {
+  width: 22px;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #59534b;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.layer-stepper button:hover:not(:disabled) {
+  background: #ffffff;
+  color: #1c1a17;
+  box-shadow: 0 1px 2px rgba(28, 26, 23, 0.08);
+}
+
+.layer-stepper button:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
 }
 
 .drawer-board.layer-top-mode {
@@ -2469,13 +2517,14 @@ input:focus-visible,
   .quiet-sub-seg button,
   .btn-step-next,
   .step-nav-row .quiet-outline-btn,
-  .drawer-selected-actions .quiet-outline-btn,
   .drawer-action-bar .quiet-outline-btn {
     min-height: 42px;
+    height: 42px;
   }
 
-  .drawer-action-bar .quiet-outline-btn.icon-only {
-    width: 42px;
+  .drawer-del-tray-btn {
+    min-height: 36px;
+    height: 36px;
   }
 
   .autofill-split {

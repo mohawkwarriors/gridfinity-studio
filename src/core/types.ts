@@ -25,7 +25,7 @@ export interface NotchSides {
 
 export type CellCoord = [number, number];
 
-export type DrawerLayer = 0 | 1;
+export type DrawerLayer = number;
 
 export type BaseplateStyle = 'skeleton';
 
@@ -112,7 +112,7 @@ export interface BinConfig {
   // Optional 2D drawer placement (in Gridfinity grid cells, 0-based)
   drawerX: number | null;
   drawerY: number | null;
-  drawerLayer: DrawerLayer; // 0 = Bottom layer, 1 = Top stacked layer
+  drawerLayer: DrawerLayer; // 0-based stacked drawer layer (0 = Layer 1, 1 = Layer 2, ...)
 }
 
 export type DrawerUnit = 'mm' | 'in';
@@ -132,6 +132,7 @@ export interface ProjectState {
   drawerHeightMm: number | null;
   drawerUnit: DrawerUnit;
   autofillStrategy: AutofillStrategy;
+  layerCount: number;
   activeLayer: DrawerLayer;
   explodeLayers: boolean;
   baseplate: BaseplateConfig;
