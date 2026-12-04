@@ -90,7 +90,6 @@ export interface ReconstructionResult {
 }
 
 const RECT_STEP_MM = 0.5;
-const HI_RES_STEP_MM = 0.25;
 
 function sampleBilinearRgba(
   rgba: Uint8ClampedArray,
@@ -333,13 +332,15 @@ function segmentRectifiedView(
 
   const illum = fitIlluminationPlane(obsGray, obsR, obsG, obsB, valid, spec, gw, gh, stepMm);
 
-  // Build 7×7 (3.5×3.5 mm >= full 3.0 mm lattice pitch!) zero-mean NCC map inside capture zone
-  const capX0 = Math.max(4, Math.floor(spec.captureMinX / stepMm));
-  const capX1 = Math.min(gw - 5, Math.ceil(spec.captureMaxX / stepMm));
-  const capY0 = Math.max(4, Math.floor(spec.captureMinY / stepMm));
-  const capY1 = Math.min(gh - 5, Math.ceil(spec.captureMaxY / stepMm));
+  // Build zero-mean NCC window sized dynamically to span >= 1 full staggered lattice pitch
+  const rad = Math.max(3, Math.ceil((spec.latticePitchMm / stepMm) * 0.5));
+  const qRad = Math.max(4, rad + 1);
+  const capX0 = Math.max(rad + 1, Math.floor(spec.captureMinX / stepMm));
+  const capX1 = Math.min(gw - rad - 2, Math.ceil(spec.captureMaxX / stepMm));
+  const capY0 = Math.max(rad + 1, Math.floor(spec.captureMinY / stepMm));
+  const capY1 = Math.min(gh - rad - 2, Math.ceil(spec.captureMaxY / stepMm));
 
-  // Precompute integral images for O(1) 7×7 NCC! (obs, ref, obs^2, ref^2, obs*ref)
+  // Precompute integral images for O(1) NCC! (obs, ref, obs^2, ref^2, obs*ref)
   const w1 = gw + 1;
   const intO = new Float64Array(w1 * (gh + 1));
   const intR = new Float64Array(w1 * (gh + 1));
@@ -372,7 +373,6 @@ function segmentRectifiedView(
   const boxSum = (sat: Float64Array, x0: number, y0: number, x1: number, y1: number) =>
     sat[y1 * w1 + x1] - sat[y0 * w1 + x1] - sat[y1 * w1 + x0] + sat[y0 * w1 + x0];
 
-  const rad = 3; // 7×7 window = 3.5 mm (> 3.0 mm continuous staggered lattice pitch)
   const sens = Math.max(0.05, Math.min(0.95, settings.sensitivity));
   const shadowSup = Math.max(0, Math.min(1, settings.shadowSuppression));
   const thresh = 0.68 - sens * 0.44; // sensitivity=0.5 -> thresh=0.46
@@ -407,7 +407,7 @@ function segmentRectifiedView(
       const expPaper = Math.max(0.25, illum.c0 + illum.c1 * (x / gw) + illum.c2 * ny);
       const normGray = obsGray[idx] / expPaper;
 
-      // 1. Zero-mean 7×7 NCC against smoothed analytical reference mat
+      // 1. Zero-mean NCC against smoothed analytical reference mat
       const centerStats = evalBoxNcc(x - rad, y - rad, x + rad + 1, y + rad + 1);
       let ncc = centerStats.ncc;
 
@@ -420,15 +420,23 @@ function segmentRectifiedView(
       );
       const chromaScore = Math.max(0, Math.min(1, (chromaDist - 0.045) / 0.12));
 
-      // Kuwahara-style 4-quadrant 5×5 NCC check for achromatic shadow-band pixels:
-      // Right on a sharp cast-shadow boundary, the centered 7×7 box straddles the brightness step
-      // (killing centered NCC), whereas at least one shifted 5×5 quadrant lies fully on the
+      // Kuwahara-style 4-quadrant NCC check for achromatic shadow-band pixels:
+      // Right on a sharp cast-shadow boundary, the centered box straddles the brightness step
+      // (killing centered NCC), whereas at least one shifted quadrant lies fully on the
       // shadowed or sunlit side and preserves high lattice correlation (>= 0.55).
-      if (chromaScore < 0.22 && normGray >= 0.36 && normGray <= 0.78 && x >= 5 && x <= gw - 6 && y >= 5 && y <= gh - 6) {
-        const q1 = evalBoxNcc(x - 4, y - 4, x + 1, y + 1).ncc;
-        const q2 = evalBoxNcc(x, y - 4, x + 5, y + 1).ncc;
-        const q3 = evalBoxNcc(x - 4, y, x + 1, y + 5).ncc;
-        const q4 = evalBoxNcc(x, y, x + 5, y + 5).ncc;
+      if (
+        chromaScore < 0.22 &&
+        normGray >= 0.36 &&
+        normGray <= 0.78 &&
+        x >= qRad + 1 &&
+        x <= gw - qRad - 2 &&
+        y >= qRad + 1 &&
+        y <= gh - qRad - 2
+      ) {
+        const q1 = evalBoxNcc(x - qRad, y - qRad, x + 1, y + 1).ncc;
+        const q2 = evalBoxNcc(x, y - qRad, x + qRad + 1, y + 1).ncc;
+        const q3 = evalBoxNcc(x - qRad, y, x + 1, y + qRad + 1).ncc;
+        const q4 = evalBoxNcc(x, y, x + qRad + 1, y + qRad + 1).ncc;
         const bestQuad = Math.max(q1, q2, q3, q4);
         if (bestQuad > ncc) ncc = bestQuad;
       }
@@ -441,7 +449,7 @@ function segmentRectifiedView(
       const meanShift = Math.abs(meanNormO - meanRefNorm);
       const meanShiftGate = Math.max(0, Math.min(1, (meanShift - 0.032) / 0.048));
 
-      // Center-pixel edge gate eliminates the ±1.5 mm border dilation halo from the 7×7 NCC window:
+      // Center-pixel edge gate eliminates the border dilation halo from the NCC window:
       // empty paper immediately outside a tool matches refRatio at the center pixel itself.
       const refRatio = refGrid.gray[idx] / 0.98;
       const centerDiff = Math.abs(normGray - refRatio);
@@ -461,10 +469,17 @@ function segmentRectifiedView(
       const achromaticFactor = chromaScore < 0.2 ? 1.0 : 0.2;
       const shadowGate = Math.max(0.04, 1 - shadowSup * shadowVisible * achromaticFactor);
 
+      // Attenuate faint PSF color-bleed halos floating over clearly visible mat lattice (ncc > 0.45);
+      // real colored objects occlude the lattice (ncc <= 0.2) or exhibit strong saturation (chromaScore >= 0.7).
+      const weakHaloFactor =
+        chromaScore < 0.65 && ncc > 0.45
+          ? Math.max(0.2, 1.0 - (ncc - 0.45) * 1.8)
+          : 1.0;
+
       // Fuse: occluded non-mat surface (white/chrome/black!) OR strong color OR non-shadow darkness
       const fgScore = Math.max(
         occlusionScore * (0.90 + 0.10 * shadowSup),
-        chromaScore * 1.15,
+        chromaScore * 1.15 * weakHaloFactor,
         darkScore * shadowGate,
       );
 
@@ -492,11 +507,11 @@ function segmentRectifiedView(
       for (let x = mx0; x <= mx1; x++) blockedBorder[y * gw + x] = 1;
     }
   }
-  // Block 100 mm verification bar strip
+  // Block 100 mm verification bar strip (parametric across all paper sizes)
   const barX0 = Math.max(0, Math.floor((spec.widthMm / 2 - 52) / stepMm));
   const barX1 = Math.min(gw - 1, Math.ceil((spec.widthMm / 2 + 52) / stepMm));
-  const barY0 = Math.max(0, Math.floor(27.5 / stepMm));
-  const barY1 = Math.min(gh - 1, Math.ceil(33.5 / stepMm));
+  const barY0 = Math.max(0, Math.floor((spec.verificationBarY - 1.5) / stepMm));
+  const barY1 = Math.min(gh - 1, Math.ceil((spec.verificationBarY + 4.5) / stepMm));
   for (let y = barY0; y <= barY1; y++) {
     for (let x = barX0; x <= barX1; x++) blockedBorder[y * gw + x] = 1;
   }
@@ -1046,11 +1061,11 @@ function extractHighResRefinedContour(
 
   const originX = rx0 * coarseStepMm;
   const originY = ry0 * coarseStepMm;
-  const hiStep = HI_RES_STEP_MM;
-  const scaleRatio = Math.round(coarseStepMm / hiStep); // 2
+  const scaleRatio = 2;
+  const hiStep = coarseStepMm / scaleRatio;
   const hiW = (rx1 - rx0 + 1) * scaleRatio;
   const hiH = (ry1 - ry0 + 1) * scaleRatio;
-  if (hiW < 8 || hiH < 8 || hiW * hiH > 1_200_000) return null;
+  if (hiW < 8 || hiH < 8 || hiW * hiH > 2_600_000) return null;
 
   // Build coarse 5×5 SAT to classify core-inside, core-outside, and ±1.5 mm boundary band in O(1)
   const coarseSat = buildMaskIntegral(coarseMask, gw, gh);
@@ -1333,7 +1348,8 @@ export function reconstructPartFromViews(
   settings: SegmentationSettings,
   brushOverrideMask?: Uint8Array | null,
 ): ReconstructionResult {
-  const refGrid = buildReferenceMatGrid(matSpec, RECT_STEP_MM);
+  const stepMm = matSpec.recommendedStepMm || RECT_STEP_MM;
+  const refGrid = buildReferenceMatGrid(matSpec, stepMm);
   const gw = refGrid.width;
   const gh = refGrid.height;
 
@@ -1414,7 +1430,7 @@ export function reconstructPartFromViews(
       views,
       gridWidth: gw,
       gridHeight: gh,
-      stepMm: RECT_STEP_MM,
+      stepMm,
       primaryRectifiedRgba: null,
       footprintMask: new Uint8Array(gw * gh),
       softFootprintField: null,
@@ -1447,11 +1463,11 @@ export function reconstructPartFromViews(
       pose: v.pose!,
       mask: v.rectifiedMask!,
     }));
-    const carved = carveVisualHull3D(activeInputs, gw, gh, RECT_STEP_MM);
+    const carved = carveVisualHull3D(activeInputs, gw, gh, stepMm);
     footprintMask = carved.footprintMask;
     heightMapMm = carved.heightMapMm;
 
-    // Build continuous 0.5 mm fused soft field (min over active views at Z=0.5 mm) for smooth brush edits
+    // Build continuous fused soft field (min over active views at Z=0.5 mm) for smooth brush edits
     const softViews = enabledValid.map((v) => ({
       cx: v.pose!.cameraCenterMm[0],
       cy: v.pose!.cameraCenterMm[1],
@@ -1459,17 +1475,17 @@ export function reconstructPartFromViews(
       soft: v.rectifiedSoftScore!,
     }));
     for (let y = 0; y < gh; y++) {
-      const wy = (y + 0.5) * RECT_STEP_MM;
+      const wy = (y + 0.5) * stepMm;
       const r = y * gw;
       for (let x = 0; x < gw; x++) {
-        const wx = (x + 0.5) * RECT_STEP_MM;
+        const wx = (x + 0.5) * stepMm;
         let minS = 1.0;
         let inB = 0;
         for (let v = 0; v < softViews.length; v++) {
           const sv = softViews[v];
           const t = sv.cz / Math.max(10, sv.cz - 0.5);
-          const fx = (sv.cx + t * (wx - sv.cx)) / RECT_STEP_MM - 0.5;
-          const fy = (sv.cy + t * (wy - sv.cy)) / RECT_STEP_MM - 0.5;
+          const fx = (sv.cx + t * (wx - sv.cx)) / stepMm - 0.5;
+          const fy = (sv.cy + t * (wy - sv.cy)) / stepMm - 0.5;
           if (fx >= 0 && fx < gw - 1 && fy >= 0 && fy < gh - 1) {
             inB++;
             const s = sampleBilinearFloat(sv.soft, gw, gh, fx, fy);
@@ -1484,15 +1500,16 @@ export function reconstructPartFromViews(
     if (enabledValid.length >= 3) {
       let fullArea = 0;
       for (let i = 0; i < footprintMask.length; i++) fullArea += footprintMask[i];
+      const minMovedPx = Math.round(100 / (stepMm * stepMm));
 
       for (let skipIdx = 0; skipIdx < enabledValid.length; skipIdx++) {
         const subset = activeInputs.filter((_, idx) => idx !== skipIdx);
-        const subCarved = carveVisualHull3D(subset, gw, gh, RECT_STEP_MM);
+        const subCarved = carveVisualHull3D(subset, gw, gh, stepMm);
         let subArea = 0;
         for (let i = 0; i < subCarved.footprintMask.length; i++) subArea += subCarved.footprintMask[i];
 
-        // If excluding view `skipIdx` restores > 45% more area (and > 400 px = 100 mm²), object likely shifted!
-        if (subArea - fullArea > Math.max(400, fullArea * 0.45)) {
+        // If excluding view `skipIdx` restores > 45% more area (and > 100 mm²), object likely shifted!
+        if (subArea - fullArea > Math.max(minMovedPx, fullArea * 0.45)) {
           enabledValid[skipIdx].suspectMoved = true;
           const msg = `"${enabledValid[skipIdx].name}" may have shifted — toggle it off if the outline looks clipped.`;
           enabledValid[skipIdx].warning = msg;
@@ -1526,7 +1543,7 @@ export function reconstructPartFromViews(
     }
   }
 
-  // Adaptive 0.25 mm boundary-band high-res carving + normal-gated parallax-free photo edge snapping
+  // Adaptive 2× boundary-band high-res carving + normal-gated parallax-free photo edge snapping
   let refinedMatSpacePolygon: Point2D[] | null = null;
   if (!hasBrushOverride) {
     const activeSoftViews = enabledValid
@@ -1545,7 +1562,7 @@ export function reconstructPartFromViews(
         footprintMask,
         gw,
         gh,
-        RECT_STEP_MM,
+        stepMm,
         activeSoftViews,
         use3D,
         snapViews,
@@ -1564,10 +1581,10 @@ export function reconstructPartFromViews(
       camZ: v.pose!.cameraCenterMm[2],
     }));
   const measuredHeightMm = use3D
-    ? estimateHeightFromMap(heightMapMm, footprintMask, gw, gh, RECT_STEP_MM, tiltedCameras, totalScale)
+    ? estimateHeightFromMap(heightMapMm, footprintMask, gw, gh, stepMm, tiltedCameras, totalScale)
     : settings.manualHeightMm ?? 16;
 
-  const extracted = extractPartPolygonFromMask(footprintMask, gw, gh, RECT_STEP_MM, {
+  const extracted = extractPartPolygonFromMask(footprintMask, gw, gh, stepMm, {
     matScaleFactor: settings.matScaleFactor || 1.0,
     rulerScaleMultiplier: settings.rulerScaleMultiplier || 1.0,
     softField: softFootprintField,
@@ -1594,7 +1611,7 @@ export function reconstructPartFromViews(
     views,
     gridWidth: gw,
     gridHeight: gh,
-    stepMm: RECT_STEP_MM,
+    stepMm,
     primaryRectifiedRgba: primary.rectifiedRgba,
     footprintMask,
     softFootprintField,

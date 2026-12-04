@@ -305,6 +305,12 @@ describe('Project State Sanitizer', () => {
     expect(clean.matScaleFactor).toBe(1.15);
     expect(clean.showGhostParts).toBe(false);
 
+    // All 6 supported paper sizes survive sanitization; invalid strings fall back to 'letter'
+    for (const sz of ['letter', 'a4', 'legal', 'tabloid', 'a3', 'a2'] as const) {
+      expect(sanitizeProjectState({ calibrationMatSize: sz }).calibrationMatSize).toBe(sz);
+    }
+    expect(sanitizeProjectState({ calibrationMatSize: 'poster-99' }).calibrationMatSize).toBe('letter');
+
     // Invalid <3-vertex part dropped, valid part clamped & capped <= 200 vertices
     expect(clean.partLibrary).toHaveLength(1);
     expect(clean.partLibrary[0].id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);

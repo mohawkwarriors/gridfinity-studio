@@ -1,4 +1,5 @@
 import {
+  CALIBRATION_MAT_PRESETS,
   generateCalibrationMatPdf,
   generateCalibrationMatSvg,
   getCalibrationMatSpec,
@@ -228,14 +229,6 @@ export class CutoutCaptureController {
     );
   }
 
-  private qAll<T extends Element>(selector: string): T[] {
-    const out: T[] = [];
-    if (this.leftCard) out.push(...this.leftCard.querySelectorAll<T>(selector));
-    if (this.rightCard) out.push(...this.rightCard.querySelectorAll<T>(selector));
-    if (this.container) out.push(...this.container.querySelectorAll<T>(selector));
-    return out;
-  }
-
   public mount(container: HTMLElement, leftCard: HTMLElement, rightCard: HTMLElement): void {
     if (
       this.mounted &&
@@ -315,11 +308,17 @@ export class CutoutCaptureController {
   public syncExternalState(): void {
     if (!this.mounted || !this.container) return;
     const matSize = this.callbacks.getMatSize();
-    this.qAll<HTMLButtonElement>('[data-mat-size]').forEach((btn) => {
-      const on = btn.dataset.matSize === matSize;
-      btn.classList.toggle('active', on);
-      btn.setAttribute('aria-pressed', String(on));
-    });
+    const spec = getCalibrationMatSpec(matSize);
+    const sizeSelect = this.q<HTMLSelectElement>('#capture-mat-size');
+    if (sizeSelect && sizeSelect.value !== matSize) {
+      sizeSelect.value = matSize;
+    }
+    const areaBadge = this.q<HTMLElement>('#capture-mat-area-badge');
+    if (areaBadge) {
+      const capW = Math.round(spec.captureMaxX - spec.captureMinX);
+      const capH = Math.round(spec.captureMaxY - spec.captureMinY);
+      areaBadge.textContent = `${capW}×${capH} mm`;
+    }
 
     const scaleInput = this.q<HTMLInputElement>('#capture-scale-check-input');
     if (scaleInput && document.activeElement !== scaleInput) {
@@ -337,19 +336,26 @@ export class CutoutCaptureController {
   private renderShell(): void {
     if (!this.container || !this.leftCard || !this.rightCard) return;
     const matSize = this.callbacks.getMatSize();
+    const spec = getCalibrationMatSpec(matSize);
+    const capW = Math.round(spec.captureMaxX - spec.captureMinX);
+    const capH = Math.round(spec.captureMaxY - spec.captureMinY);
     const scaleFactor = this.callbacks.getMatScaleFactor();
+    const matOptionsHtml = CALIBRATION_MAT_PRESETS.map(
+      (p) =>
+        `<option value="${p.size}"${p.size === matSize ? ' selected' : ''}>${escapeHtml(p.selectLabel)}</option>`,
+    ).join('');
 
     this.leftCard.innerHTML = `
       <div class="card-section">
         <div class="row-between">
-          <span class="field-label">Calibration Mat</span>
-          <div class="pill-segmented mini-unit-seg" role="group" aria-label="Calibration mat paper size">
-            <button type="button" data-mat-size="letter" class="${matSize === 'letter' ? 'active' : ''}" aria-pressed="${matSize === 'letter'}">Letter</button>
-            <button type="button" data-mat-size="a4" class="${matSize === 'a4' ? 'active' : ''}" aria-pressed="${matSize === 'a4'}">A4</button>
-          </div>
+          <label class="field-label" for="capture-mat-size">Calibration Mat</label>
+          <span id="capture-mat-area-badge" class="field-meta" title="Usable capture zone inside the 12 perimeter markers">${capW}×${capH} mm</span>
         </div>
+        <select id="capture-mat-size" class="studio-select" aria-label="Calibration mat paper size">
+          ${matOptionsHtml}
+        </select>
         <p class="muted-helper" style="margin-top:6px;">
-          Print at <strong>100% / Actual Size</strong>. Snap <strong>1 overhead + 2–3 tilted shots</strong> around your tool for 3D depth.
+          Print at <strong>100% / Actual Size</strong>. Pick a larger sheet for bigger tools, then snap <strong>1 top + 2–3 tilted shots</strong>.
         </p>
         <div class="capture-mat-actions">
           <button id="btn-download-mat-pdf" type="button" class="btn-export full-w capture-mat-btn-main">
@@ -441,7 +447,7 @@ export class CutoutCaptureController {
         <div id="capture-ruler-panel" class="capture-ruler-panel" style="display:none">
           <p class="muted-helper" id="capture-ruler-hint">Drag across two points on the tool, then enter the known physical length.</p>
           <div class="capture-ruler-controls">
-            <input id="capture-ruler-input" type="number" class="studio-num-input" min="5" max="320" step="0.5" placeholder="Span (mm)" aria-label="Known physical span length in millimeters" />
+            <input id="capture-ruler-input" type="number" class="studio-num-input" min="5" max="600" step="0.5" placeholder="Span (mm)" aria-label="Known physical span length in millimeters" />
             <button id="btn-ruler-apply" type="button" class="quiet-outline-btn mini-apply-btn">Lock</button>
             <button id="btn-ruler-reset" type="button" class="mini-icon-btn" title="Reset ruler lock" aria-label="Reset ruler lock">×</button>
           </div>
@@ -539,7 +545,7 @@ export class CutoutCaptureController {
               <h2>Trace Any Tool to 0.5 mm Accuracy</h2>
               <p>Drop 1–6 photos of your tool on the printed calibration mat — or import an existing SVG outline — to generate a custom fitted Gridfinity pocket.</p>
               <div class="capture-empty-steps">
-                <span><strong>1.</strong> Print Letter/A4 Mat at 100%</span>
+                <span><strong>1.</strong> Print Mat at 100% (Letter–A2)</span>
                 <span><strong>2.</strong> Place tool inside dotted zone</span>
                 <span><strong>3.</strong> Snap 1 top + 2–3 tilted shots</span>
               </div>
@@ -561,17 +567,16 @@ export class CutoutCaptureController {
   private bindShellEvents(): void {
     if (!this.container || !this.leftCard || !this.rightCard) return;
 
-    // Mat paper size toggle
-    this.qAll<HTMLButtonElement>('[data-mat-size]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextSize = btn.dataset.matSize as CalibrationMatSize;
-        if (nextSize === this.callbacks.getMatSize()) return;
-        this.callbacks.onSetMatSize(nextSize);
-        this.syncExternalState();
-        if (this.photos.length > 0) {
-          this.scheduleReconstruct(0);
-        }
-      });
+    // Mat paper size dropdown
+    const sizeSelect = this.q<HTMLSelectElement>('#capture-mat-size');
+    sizeSelect?.addEventListener('change', () => {
+      const nextSize = sizeSelect.value as CalibrationMatSize;
+      if (nextSize === this.callbacks.getMatSize()) return;
+      this.callbacks.onSetMatSize(nextSize);
+      this.syncExternalState();
+      if (this.photos.length > 0) {
+        this.scheduleReconstruct(0);
+      }
     });
 
     // Download 1:1 PDF

@@ -12,7 +12,7 @@ import {
   planBaseplateTiles,
   planDrawerSpacers,
 } from './core/baseplateGenerator';
-import { generateCalibrationMatPdf } from './core/calibrationMat';
+import { generateCalibrationMatPdf, getCalibrationMatSpec } from './core/calibrationMat';
 import {
   BASEPLATE_PREVIEW_COLOR,
   BED_PRESETS,
@@ -237,6 +237,7 @@ class GridfinityStudioApp {
       onSetMatSize: (size) => {
         this.state.calibrationMatSize = size;
         this.saveState();
+        this.renderTopbarExport(this.getProjectPackResult());
       },
       onSetMatScaleFactor: (factor) => {
         this.state.matScaleFactor = Math.round(Math.max(0.85, Math.min(1.15, factor)) * 1000) / 1000;
@@ -1498,7 +1499,7 @@ class GridfinityStudioApp {
               <div class="export-pop-heading" style="margin-top:4px;">Calibration Mat</div>
               <button id="pop-export-cutout-mat" type="button" class="export-pop-btn">
                 <span>1:1 Calibration Mat</span>
-                <small>${this.state.calibrationMatSize.toUpperCase()} .pdf</small>
+                <small>${escapeHtml(getCalibrationMatSpec(this.state.calibrationMatSize).shortLabel)} .pdf</small>
               </button>
             </div>
           `

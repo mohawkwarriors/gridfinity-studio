@@ -897,7 +897,8 @@ export function regularizeCadPolygon(pts: Point2D[]): Point2D[] {
 
   let didMerge = true;
   let mergeGuard = 0;
-  while (didMerge && mergedSegs.length >= 2 && mergeGuard++ < 48) {
+  const maxMergeIters = Math.max(64, segs.length * 4);
+  while (didMerge && mergedSegs.length >= 2 && mergeGuard++ < maxMergeIters) {
     didMerge = false;
     // Pass A: merge immediately adjacent collinear line -> line (including wrap-around)
     for (let i = 0; i < mergedSegs.length; i++) {
@@ -923,26 +924,29 @@ export function regularizeCadPolygon(pts: Point2D[]): Point2D[] {
     }
     if (didMerge) continue;
 
-    // Pass A2: coalesce adjacent curve -> curve micro-segments so Pass B/C/D & blur-corner snapping
-    // see the full unbroken transition between consecutive straight lines
-    for (let i = 0; i < mergedSegs.length; i++) {
-      const nextIdx = (i + 1) % mergedSegs.length;
-      if (nextIdx === i) break;
-      const a = mergedSegs[i];
-      const b = mergedSegs[nextIdx];
-      if (a.kind === 'curve' && b.kind === 'curve') {
-        const combined: ChainSeg = { kind: 'curve', points: a.points.concat(b.points.slice(1)) };
-        if (nextIdx > i) {
-          mergedSegs.splice(i, 2, combined);
-        } else {
-          mergedSegs[0] = combined;
-          mergedSegs.pop();
-        }
-        didMerge = true;
-        break;
+    // Pass A2: coalesce ALL consecutive curve -> curve runs in one O(n) pass so Pass B/C/D &
+    // blur-corner snapping always see full unbroken chains even on large Tabloid/A2 contours
+    const coalesced: ChainSeg[] = [];
+    let mergedAnyCurve = false;
+    for (const seg of mergedSegs) {
+      const prev = coalesced.length > 0 ? coalesced[coalesced.length - 1] : null;
+      if (prev && prev.kind === 'curve' && seg.kind === 'curve') {
+        prev.points = prev.points.concat(seg.points.slice(1));
+        mergedAnyCurve = true;
+      } else {
+        coalesced.push(seg);
       }
     }
-    if (didMerge) continue;
+    if (coalesced.length >= 2 && coalesced[0].kind === 'curve' && coalesced[coalesced.length - 1].kind === 'curve') {
+      const last = coalesced.pop()!;
+      coalesced[0] = { kind: 'curve', points: last.points.concat(coalesced[0].points.slice(1)) };
+      mergedAnyCurve = true;
+    }
+    if (mergedAnyCurve) {
+      mergedSegs = coalesced;
+      didMerge = true;
+      continue;
+    }
 
     // Pass C: promote a coalesced curve run that is actually a straight wall (non-bowed, low RMS) into a CAD line
     for (let i = 0; i < mergedSegs.length; i++) {
