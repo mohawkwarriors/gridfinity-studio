@@ -259,7 +259,15 @@ export function buildReferenceMatGrid(
 }
 
 function pdfEscape(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  return text
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u00d7/g, 'x')
+    .replace(/\u00b0/g, ' deg')
+    .replace(/\u00b7/g, '|')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
 }
 
 /**
@@ -328,22 +336,36 @@ export function generateCalibrationMatPdf(size: CalibrationMatSize): Uint8Array 
     }
   }
 
-  // 100.0 mm Verification Scale Bar centered at y = 29.0..30.8 mm
-  const barX0 = spec.widthMm / 2 - 50;
+  // 100.0 mm Verification Scale Bar centered at y = 29.0..30.4 mm
+  const midCx = spec.widthMm / 2;
+  const barX0 = midCx - 50;
   ops.push('0.12 0.11 0.10 rg');
   ops.push(`${pt(barX0)} ${pt(29.0)} ${pt(100)} ${pt(1.4)} re f`);
   ops.push('0.12 0.11 0.10 RG 0.6 w');
   for (let t = 0; t <= 100; t += 10) {
-    const tickH = t % 50 === 0 ? 3.2 : 2.1;
+    const tickH = t % 50 === 0 ? 2.6 : 1.8;
     ops.push(`${pt(barX0 + t)} ${pt(29.0)} m ${pt(barX0 + t)} ${pt(29.0 + tickH)} l S`);
   }
 
-  // Header & Footer text (Helvetica built-in Type1 font)
+  // Symmetric two-bay top header flanking Top-Mid Marker #7 (preserving >= 4.5 mm quiet zones around all markers)
+  const leftBayX = 30.5;
+  const rightBayX = midCx + 12.5;
+  const headerLine1Y = spec.heightMm - 16.5;
+  const headerLine2Y = spec.heightMm - 22.0;
+
+  ops.push('0.12 0.11 0.10 rg');
+  ops.push(`BT /F2 7.2 Tf ${pt(leftBayX)} ${pt(headerLine1Y)} Td (${pdfEscape('GRIDFINITY STUDIO - 1:1 MAT')}) Tj ET`);
+  ops.push('0.35 0.32 0.29 rg');
+  ops.push(`BT /F1 6.2 Tf ${pt(leftBayX)} ${pt(headerLine2Y)} Td (${pdfEscape(spec.label)}) Tj ET`);
+
   ops.push('0.18 0.16 0.14 rg');
-  ops.push(`BT /F1 8 Tf ${pt(30)} ${pt(spec.heightMm - 16.5)} Td (${pdfEscape('GRIDFINITY STUDIO — 1:1 CALIBRATION MAT  |  ' + spec.label)}) Tj ET`);
-  ops.push('0.38 0.35 0.32 rg');
-  ops.push(`BT /F1 6.8 Tf ${pt(30)} ${pt(spec.heightMm - 23.5)} Td (${pdfEscape('Print at 100% / Actual Size (disable Fit to Page). Place tool inside dotted zone; take 1 overhead + 2-3 tilted (~35 deg) photos.')}) Tj ET`);
-  ops.push(`BT /F1 6.8 Tf ${pt(barX0 + 18)} ${pt(32.5)} Td (${pdfEscape('100.0 mm VERIFICATION BAR — Measure with ruler if unsure')}) Tj ET`);
+  ops.push(`BT /F1 6.2 Tf ${pt(rightBayX)} ${pt(headerLine1Y)} Td (${pdfEscape('Print 100% / Actual Size (no Fit to Page)')}) Tj ET`);
+  ops.push('0.35 0.32 0.29 rg');
+  ops.push(`BT /F1 6.2 Tf ${pt(rightBayX)} ${pt(headerLine2Y)} Td (${pdfEscape('Keep 4+ markers visible; 1 top + 2-3 tilted')}) Tj ET`);
+
+  // Bottom verification bar label centered cleanly between ticks (y=31.6) and capture border (y=35.0)
+  ops.push('0.35 0.32 0.29 rg');
+  ops.push(`BT /F1 5.8 Tf ${pt(midCx - 27)} ${pt(32.3)} Td (${pdfEscape('100.0 mm VERIFICATION BAR - Print at 100% / Actual Size')}) Tj ET`);
 
   const streamStr = ops.join('\n') + '\n';
   const enc = new TextEncoder();
@@ -376,16 +398,20 @@ export function generateCalibrationMatPdf(size: CalibrationMatSize): Uint8Array 
   // 3: Page
   offsets.push(offset);
   pushStr(
-    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`,
+    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n`,
   );
 
-  // 4: Font (Helvetica)
+  // 4: Font (Helvetica Regular)
   offsets.push(offset);
-  pushStr('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n');
+  pushStr('4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n');
 
-  // 5: Content stream
+  // 5: Font (Helvetica Bold)
   offsets.push(offset);
-  pushStr(`5 0 obj\n<< /Length ${streamBytes.length} >>\nstream\n`);
+  pushStr('5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n');
+
+  // 6: Content stream
+  offsets.push(offset);
+  pushStr(`6 0 obj\n<< /Length ${streamBytes.length} >>\nstream\n`);
   pushBytes(streamBytes);
   pushStr('endstream\nendobj\n');
 
@@ -413,6 +439,7 @@ export function generateCalibrationMatSvg(size: CalibrationMatSize): string {
   const spec = getCalibrationMatSpec(size);
   const w = spec.widthMm;
   const h = spec.heightMm;
+  const midCx = w / 2;
   const sy = (wy: number) => (h - wy).toFixed(3);
 
   const rects: string[] = [];
@@ -456,12 +483,17 @@ export function generateCalibrationMatSvg(size: CalibrationMatSize): string {
     }
   }
 
-  const barX0 = w / 2 - 50;
+  const barX0 = midCx - 50;
   const ticks: string[] = [];
   for (let t = 0; t <= 100; t += 10) {
-    const tickH = t % 50 === 0 ? 3.2 : 2.1;
+    const tickH = t % 50 === 0 ? 2.6 : 1.8;
     ticks.push(`<line x1="${(barX0 + t).toFixed(2)}" y1="${sy(29.0)}" x2="${(barX0 + t).toFixed(2)}" y2="${sy(29.0 + tickH)}" stroke="#1e1c1a" stroke-width="0.25"/>`);
   }
+
+  const leftBayX = 30.5;
+  const rightBayX = midCx + 12.5;
+  const headerLine1Y = h - 16.5;
+  const headerLine2Y = h - 22.0;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${w}mm" height="${h}mm" viewBox="0 0 ${w} ${h}">
@@ -473,10 +505,12 @@ export function generateCalibrationMatSvg(size: CalibrationMatSize): string {
   <g id="verification-bar">
     <rect x="${barX0.toFixed(2)}" y="${sy(30.4)}" width="100" height="1.4" fill="#1e1c1a"/>
     ${ticks.join('')}
-    <text x="${(w / 2).toFixed(2)}" y="${sy(32.5)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="2.6" fill="#59534b">100.0 mm VERIFICATION BAR — Print at 100% / Actual Size</text>
+    <text x="${midCx.toFixed(2)}" y="${sy(32.3)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="2.1" fill="#59534b">100.0 mm VERIFICATION BAR — Print at 100% / Actual Size</text>
   </g>
-  <text x="30" y="${sy(h - 15.5)}" font-family="Helvetica, Arial, sans-serif" font-size="3.0" font-weight="600" fill="#1e1c1a">GRIDFINITY STUDIO — 1:1 CALIBRATION MAT (${spec.label})</text>
-  <text x="30" y="${sy(h - 21.5)}" font-family="Helvetica, Arial, sans-serif" font-size="2.3" fill="#59534b">Place tool inside dotted zone. Take 1 overhead + 2–3 tilted (~35°) photos for automatic 3D depth &amp; parallax removal.</text>
+  <text x="${leftBayX.toFixed(2)}" y="${sy(headerLine1Y)}" font-family="Helvetica, Arial, sans-serif" font-size="2.55" font-weight="700" fill="#1e1c1a">GRIDFINITY STUDIO — 1:1 MAT</text>
+  <text x="${leftBayX.toFixed(2)}" y="${sy(headerLine2Y)}" font-family="Helvetica, Arial, sans-serif" font-size="2.15" fill="#59534b">${spec.label}</text>
+  <text x="${rightBayX.toFixed(2)}" y="${sy(headerLine1Y)}" font-family="Helvetica, Arial, sans-serif" font-size="2.15" fill="#2e2a25">Print 100% / Actual Size (no Fit to Page)</text>
+  <text x="${rightBayX.toFixed(2)}" y="${sy(headerLine2Y)}" font-family="Helvetica, Arial, sans-serif" font-size="2.15" fill="#59534b">Keep 4+ markers visible; 1 top + 2–3 tilted</text>
 </svg>`;
 }
 

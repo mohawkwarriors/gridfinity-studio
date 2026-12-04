@@ -708,6 +708,39 @@ export function buildSingleBin3mf(
   });
 }
 
+/**
+ * Exports a 2 mm fast-print cutout Test-Fit Ring gauge centered on Plate 1 as a `.3mf`.
+ */
+export function buildTestFitRing3mf(
+  name: string,
+  color: string,
+  mesh: TriangleMesh,
+  bed: BedPreset,
+): Bambu3mfExportResult {
+  const displayName = `${name.trim() || 'Cutout'} 2mm Test-Fit Ring`;
+  const volumes = splitBinMeshForAms(mesh, displayName, color, '', false);
+
+  return buildBambu3mfArchive({
+    title: displayName,
+    bedWidthMm: bed.widthMm,
+    bedDepthMm: bed.depthMm,
+    objects: [{ key: 'test-fit-ring', name: displayName, volumes }],
+    plates: [
+      {
+        name: 'Plate 1',
+        instances: [
+          {
+            objectKey: 'test-fit-ring',
+            localCenterX: bed.widthMm / 2,
+            localCenterY: bed.depthMm / 2,
+            rotated: false,
+          },
+        ],
+      },
+    ],
+  });
+}
+
 export interface Project3mfMeshResolvers {
   getBinMesh: (bin: BinConfig) => TriangleMesh;
   getTileMesh: (tile: BaseplateTileSpec) => TriangleMesh;

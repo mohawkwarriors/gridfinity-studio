@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { buildSingleBin3mf } from '../src/core/bambu3mfExporter';
+import { buildSingleBin3mf, buildTestFitRing3mf } from '../src/core/bambu3mfExporter';
 import { BED_PRESETS, DEFAULT_LABEL_STYLE, createDefaultBin } from '../src/core/constants';
-import { generateGhostPartMesh } from '../src/core/cutoutGeometry';
+import { generateGhostPartMesh, generateTestFitRingMesh } from '../src/core/cutoutGeometry';
 import { optimizeDrawerLayout } from '../src/core/drawerOptimizer';
 import { computeBinDeckBoundary2D, generateBinMesh, getBinGeometryCacheKey } from '../src/core/geometry';
 import { validateMesh } from '../src/core/meshValidator';
@@ -12,7 +12,10 @@ import {
   exactEdt2D,
   isPolygonSimple,
   polygonBounds,
+  regularizeCadPolygon,
   rotateCutoutsCW,
+  signedPolygonArea,
+  smoothPolygonPreserveCorners,
   transformPocketPolygon,
   triangulatePolygonWithHolesCCW,
 } from '../src/core/polygonOps';
@@ -370,5 +373,119 @@ describe('polygonOps & solid-deck cutout geometry', () => {
       4,
     );
     expect(blocked).toBeNull();
+  });
+
+  it('smooths noisy pixel edges without shrinking area or rounding corners, snaps straight CAD edges, and keeps circles smooth', () => {
+    // 1. Sample a 120×50 mm L-shape densely (0.5 mm spacing) with ±0.25 mm jitter and rotate 15° crooked
+    const baseL: Point2D[] = [
+      [-60, -25],
+      [60, -25],
+      [60, -5],
+      [-30, -5],
+      [-30, 25],
+      [-60, 25],
+    ];
+    const noisyL: Point2D[] = [];
+    const rotRad = (15 * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+    let seed = 42;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0xffffffff - 0.5;
+    };
+
+    for (let i = 0; i < baseL.length; i++) {
+      const a = baseL[i];
+      const b = baseL[(i + 1) % baseL.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const steps = Math.max(4, Math.round(len / 0.5));
+      const nx = -(b[1] - a[1]) / len;
+      const ny = (b[0] - a[0]) / len;
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        const jit = s === 0 || s === steps - 1 ? 0 : rand() * 0.45;
+        const px = a[0] + (b[0] - a[0]) * t + nx * jit;
+        const py = a[1] + (b[1] - a[1]) * t + ny * jit;
+        noisyL.push([px * cosR - py * sinR, px * sinR + py * cosR]);
+      }
+    }
+
+    const trueArea = signedPolygonArea(baseL);
+    const smoothed = smoothPolygonPreserveCorners(noisyL, 4, 28, 2.0);
+    expect(isPolygonSimple(smoothed)).toBe(true);
+    // Zero-shrinkage Taubin smoothing preserves area within 1.5%
+    expect(Math.abs(signedPolygonArea(smoothed) - trueArea) / trueArea).toBeLessThan(0.015);
+
+    const regularized = regularizeCadPolygon(smoothed);
+    expect(isPolygonSimple(regularized)).toBe(true);
+    // Noisy ~600-point L-shape collapses cleanly into a razor-sharp 6-vertex CAD L-polygon!
+    expect(regularized.length).toBeGreaterThanOrEqual(6);
+    expect(regularized.length).toBeLessThanOrEqual(8);
+    expect(Math.abs(signedPolygonArea(regularized) - trueArea) / trueArea).toBeLessThan(0.02);
+
+    // 2. A circular tool (R = 30 mm) must stay smoothly curved (never faceted into an octagon!)
+    const circlePts: Point2D[] = [];
+    const circleSegs = 120;
+    for (let i = 0; i < circleSegs; i++) {
+      const a = (i / circleSegs) * Math.PI * 2;
+      circlePts.push([Math.cos(a) * 30, Math.sin(a) * 30]);
+    }
+    const smoothCircle = smoothPolygonPreserveCorners(circlePts, 4, 28, 2.0);
+    const regCircle = regularizeCadPolygon(smoothCircle);
+    expect(isPolygonSimple(regCircle)).toBe(true);
+    expect(regCircle.length).toBeGreaterThanOrEqual(18);
+    const maxRadialErr = regCircle.reduce((m, [x, y]) => Math.max(m, Math.abs(Math.hypot(x, y) - 30)), 0);
+    expect(maxRadialErr).toBeLessThan(0.6);
+  });
+
+  it('generates a 100% watertight 2 mm Test-Fit Ring mesh and valid .3mf archive for single and multi-pocket bins', () => {
+    const caliper = makePocket({
+      id: 'caliper',
+      name: 'Digital Calipers',
+      polygon: makeCaliperPoly(),
+      clearanceMm: 0.8,
+      chamferMm: 1.0,
+      fingerNotches: [{ id: 'fn-1', x: 15, y: -10, radiusMm: 10 }],
+    });
+
+    const singleRing = generateTestFitRingMesh([caliper], 2.0, 5.5);
+    expect(singleRing).not.toBeNull();
+    expect(singleRing!.heightMm).toBeCloseTo(2.0, 2);
+    expect(singleRing!.pocketCount).toBe(1);
+    expect(singleRing!.estimatedGrams).toBeGreaterThanOrEqual(3);
+    expect(singleRing!.estimatedGrams).toBeLessThan(25);
+
+    const report1 = validateMesh(singleRing!.mesh);
+    expect(report1.hasNaNs).toBe(false);
+    expect(report1.isWatertight).toBe(true);
+    expect(report1.isManifold).toBe(true);
+    expect(report1.openEdges).toBe(0);
+    expect(report1.nonManifoldEdges).toBe(0);
+    expect(report1.degenerateTriangles).toBe(0);
+    expect(report1.bounds.minZ).toBeCloseTo(0, 2);
+    expect(report1.bounds.maxZ).toBeCloseTo(2.0, 2);
+    expect(report1.signedVolumeMm3).toBeGreaterThan(2000);
+
+    // Multi-pocket ring (one nearby pair merged into a single ring + one distant pocket in a separate ring)
+    const multiRing = generateTestFitRingMesh([
+      makePocket({ id: 'a', x: -30, y: 0, polygon: makeRectPoly(24, 18) }),
+      makePocket({ id: 'b', x: -2, y: 0, polygon: makeRectPoly(24, 18) }),
+      makePocket({ id: 'c', x: 55, y: 0, polygon: makeRectPoly(22, 18) }),
+    ]);
+    expect(multiRing).not.toBeNull();
+    expect(multiRing!.pocketCount).toBe(3);
+    const reportMulti = validateMesh(multiRing!.mesh);
+    expect(reportMulti.isWatertight).toBe(true);
+    expect(reportMulti.isManifold).toBe(true);
+    expect(reportMulti.openEdges).toBe(0);
+    expect(reportMulti.nonManifoldEdges).toBe(0);
+
+    // Packages cleanly into a Bambu Studio / OrcaSlicer .3mf archive
+    const archive = buildTestFitRing3mf('Digital Calipers', '#4c6173', singleRing!.mesh, BED_PRESETS.medium);
+    expect(archive.bytes.byteLength).toBeGreaterThan(200);
+    // PK zip magic header
+    expect(archive.bytes[0]).toBe(0x50);
+    expect(archive.bytes[1]).toBe(0x4b);
   });
 });

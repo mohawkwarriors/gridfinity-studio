@@ -2,6 +2,7 @@ import './styles/main.css';
 import {
   buildProject3mf,
   buildSingleBin3mf,
+  buildTestFitRing3mf,
   splitBinMeshIntoBodyAndLabel,
 } from './core/bambu3mfExporter';
 import {
@@ -27,7 +28,7 @@ import {
   pickNextBinColor,
   resolveBinHeightU,
 } from './core/constants';
-import { generateGhostPartMesh } from './core/cutoutGeometry';
+import { generateGhostPartMesh, generateTestFitRingMesh } from './core/cutoutGeometry';
 import {
   MAX_DRAWER_CELLS,
   autofillDrawerGrid,
@@ -1489,6 +1490,10 @@ class GridfinityStudioApp {
                 <span>Watertight Mesh</span>
                 <small>${escapeHtml(describeBinShape(bin))} .stl</small>
               </button>
+              <button id="pop-export-cutout-testfit" type="button" class="export-pop-btn" ${!hasCutoutPockets(this.state.cutoutBin) ? 'disabled' : ''}>
+                <span>2 mm Test-Fit Ring</span>
+                <small>~5 min · .3mf</small>
+              </button>
 
               <div class="export-pop-heading" style="margin-top:4px;">Calibration Mat</div>
               <button id="pop-export-cutout-mat" type="button" class="export-pop-btn">
@@ -1647,6 +1652,11 @@ class GridfinityStudioApp {
         });
         mount.querySelector('#pop-export-cutout-stl')?.addEventListener('click', () => {
           this.exportSingleBin(this.state.cutoutBin);
+          this.exportMenuOpen = false;
+          this.renderTopbarExport(this.getProjectPackResult());
+        });
+        mount.querySelector('#pop-export-cutout-testfit')?.addEventListener('click', () => {
+          this.exportCutoutTestFitRing(this.state.cutoutBin);
           this.exportMenuOpen = false;
           this.renderTopbarExport(this.getProjectPackResult());
         });
@@ -4692,6 +4702,25 @@ class GridfinityStudioApp {
     this.showToast(`Exported ${filename} for Bambu Studio${amsNote}`);
   }
 
+  private exportCutoutTestFitRing(bin: BinConfig): void {
+    const pockets = bin.cutouts ?? [];
+    if (pockets.length === 0) {
+      this.showToast('Add at least one traced part first');
+      return;
+    }
+    const ring = generateTestFitRingMesh(pockets, 2.0, 5.5);
+    if (!ring) {
+      this.showToast('Could not generate test-fit ring for current pockets');
+      return;
+    }
+    const bed = BED_PRESETS[this.state.bedPresetId];
+    const baseSlug = slugifyLabel(bin.name || pockets[0].name || 'cutout') || 'cutout';
+    const filename = `gridfinity_testfit_2mm_${baseSlug}.3mf`;
+    const res = buildTestFitRing3mf(bin.name || pockets[0].name || 'Cutout', bin.color, ring.mesh, bed);
+    triggerBlobDownload(res.bytes, filename, 'model/3mf');
+    this.showToast(`Exported 2 mm test-fit ring (~${ring.estimatedGrams}g · ~5 min print)`);
+  }
+
   private exportProjectBambu3mf(pack: ProjectPackResult): void {
     if (pack.plates.length === 0) return;
     const bed = BED_PRESETS[this.state.bedPresetId];
@@ -5674,6 +5703,7 @@ class GridfinityStudioApp {
   private renderCutoutPreviewRightCard(card: HTMLElement): void {
     const prevScroll = card.scrollTop;
     const bin = this.state.cutoutBin;
+    const pockets = bin.cutouts ?? [];
     const isEditingDrawer = Boolean(
       this.state.editingDrawerBinId && this.state.bins.some((b) => b.id === this.state.editingDrawerBinId),
     );
@@ -5691,6 +5721,15 @@ class GridfinityStudioApp {
           </button>
           <button id="btn-cutout-export-stl" type="button" class="quiet-outline-btn full-w">
             ${ICONS.download}<span>Download Standard Mesh (.stl)</span>
+          </button>
+          <button
+            id="btn-cutout-export-testfit"
+            type="button"
+            class="quiet-outline-btn full-w"
+            ${pockets.length === 0 ? 'disabled' : ''}
+            title="Export a fast 2 mm outline ring (~5 min print) to verify physical tool fit before printing the full bin"
+          >
+            ${ICONS.ruler}<span>Export 2 mm Test-Fit Ring (.3mf)</span>
           </button>
         </div>
       </div>
@@ -5724,6 +5763,7 @@ class GridfinityStudioApp {
 
     card.querySelector('#btn-cutout-export-3mf')?.addEventListener('click', () => this.exportSingleBin3mf(bin));
     card.querySelector('#btn-cutout-export-stl')?.addEventListener('click', () => this.exportSingleBin(bin));
+    card.querySelector('#btn-cutout-export-testfit')?.addEventListener('click', () => this.exportCutoutTestFitRing(bin));
     card.querySelector('#btn-cutout-send-drawer')?.addEventListener('click', () => this.sendCutoutBinToDrawer(false));
     card.querySelector('#btn-cutout-save-new-drawer')?.addEventListener('click', () => this.sendCutoutBinToDrawer(true));
     card.querySelector('#btn-cutout-back-arrange')?.addEventListener('click', () => this.setCutoutStep('arrange'));

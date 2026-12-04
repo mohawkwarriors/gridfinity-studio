@@ -950,6 +950,26 @@ export class CutoutCaptureController {
     }
 
     const mask = this.getEffectiveMask()!;
+    let hasBrushEdit = false;
+    if (this.brushOverlay && this.brushOverlay.length === mask.length) {
+      for (let i = 0; i < this.brushOverlay.length; i++) {
+        if (this.brushOverlay[i] !== 0) {
+          hasBrushEdit = true;
+          break;
+        }
+      }
+    }
+
+    let softField: Float32Array | null = null;
+    if (hasBrushEdit && this.result.softFootprintField && this.result.softFootprintField.length === mask.length) {
+      softField = new Float32Array(this.result.softFootprintField);
+      for (let i = 0; i < this.brushOverlay!.length; i++) {
+        const ov = this.brushOverlay![i];
+        if (ov > 0) softField[i] = 1.0;
+        else if (ov < 0) softField[i] = 0.0;
+      }
+    }
+
     const primaryView = this.result.views.find((v) => v.enabled && v.pose);
     const camCenter = primaryView?.pose?.cameraCenterMm;
     const extracted = extractPartPolygonFromMask(
@@ -960,6 +980,8 @@ export class CutoutCaptureController {
       {
         matScaleFactor: this.callbacks.getMatScaleFactor(),
         rulerScaleMultiplier: this.rulerScaleMultiplier,
+        softField,
+        precomputedMatSpacePolygon: !hasBrushEdit ? this.result.refinedMatSpacePolygon ?? null : null,
         singlePhotoParallax:
           this.result.mode === 'single-photo' && this.applySingleParallax && camCenter
             ? {

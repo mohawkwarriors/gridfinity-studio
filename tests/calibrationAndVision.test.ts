@@ -261,14 +261,24 @@ describe('Calibration Mat, Fiducial Detector & Multi-View Visual Hull Metrology'
     const pdfLetter = new TextDecoder().decode(generateCalibrationMatPdf('letter'));
     expect(pdfLetter.startsWith('%PDF-1.4')).toBe(true);
     expect(pdfLetter).toContain('/MediaBox [0 0 612 792]');
+    expect(pdfLetter).toContain('/Encoding /WinAnsiEncoding');
     expect(pdfLetter).toContain('%%EOF');
+    // Every PDF Tj text string must be pure printable ASCII (no UTF-8 mojibake like em-dash/times)
+    for (const m of pdfLetter.matchAll(/\(([^)]*)\)\s*Tj/g)) {
+      expect(/^[\x20-\x7e]+$/.test(m[1])).toBe(true);
+    }
+    expect(pdfLetter).toContain('(GRIDFINITY STUDIO - 1:1 MAT) Tj');
+    expect(pdfLetter).toContain('(US Letter \\(215.9 x 279.4 mm\\)) Tj');
 
     const pdfA4 = new TextDecoder().decode(generateCalibrationMatPdf('a4'));
     expect(pdfA4).toContain('/MediaBox [0 0 595.276 841.89]');
+    expect(pdfA4).toContain('(A4 \\(210 x 297 mm\\)) Tj');
 
     const svgA4 = generateCalibrationMatSvg('a4');
     expect(svgA4).toContain('width="210mm"');
     expect(svgA4).toContain('height="297mm"');
+    // Right header bay starts strictly past Top-Mid Marker #7 (cx=105 + 8mm half + 4.5mm quiet zone = 117.5mm)
+    expect(svgA4).toContain('x="117.50"');
   });
 
   it('recovers right-handed 3D poses, eliminates 36 mm height parallax, measures depth, and rejects shadows across 4 views', () => {
@@ -445,9 +455,12 @@ describe('Calibration Mat, Fiducial Detector & Multi-View Visual Hull Metrology'
       shadowSuppression: 0.65,
       matScaleFactor: 1.0,
     });
-    expect(Math.abs(recon4.widthMm - 148)).toBeLessThan(2.5);
-    expect(Math.abs(recon4.depthMm - 64)).toBeLessThan(2.5);
+    expect(Math.abs(recon4.widthMm - 148)).toBeLessThan(2.0);
+    expect(Math.abs(recon4.depthMm - 64)).toBeLessThan(2.0);
     expect(Math.abs(recon4.heightMm - 18)).toBeLessThan(2.5);
+    // High-res carving + corner-preserving smoothing + CAD regularization collapses 60+ pixel staircases into clean straight CAD edges
+    expect(recon4.polygon.length).toBeGreaterThanOrEqual(6);
+    expect(recon4.polygon.length).toBeLessThanOrEqual(16);
 
     const recon3 = reconstructPartFromViews([pOverhead, pFront, pRight], spec, {
       sensitivity: 0.5,

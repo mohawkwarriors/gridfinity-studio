@@ -10,9 +10,12 @@ import {
   ensureCCW,
   exactEdt2D,
   extractMarchingSquaresContours,
+  isPolygonSimple,
   polygonBounds,
+  regularizeCadPolygon,
   signedPolygonArea,
   simplifyClosedPolygon,
+  smoothPolygonPreserveCorners,
 } from './polygonOps';
 import type { Point2D, TracedPart } from './types';
 
@@ -48,6 +51,8 @@ export interface PerViewAnalysis {
   markers: DetectedMarker[];
   /** Rectified 0.5 mm/px binary foreground mask (1 = foreground, 0 = mat) */
   rectifiedMask: Uint8Array | null;
+  /** Continuous [0..1] foreground probability field on 0.5 mm/px mat grid (0.5 = edge) */
+  rectifiedSoftScore?: Float32Array | null;
   /** Rectified 0.5 mm/px RGB preview pixels (for the interactive tracing canvas) */
   rectifiedRgba: Uint8ClampedArray | null;
   suspectMoved: boolean;
@@ -66,6 +71,10 @@ export interface ReconstructionResult {
   primaryRectifiedRgba: Uint8ClampedArray | null;
   /** Binary footprint mask (0.5 mm/px, right-handed Y-up row-major: row 0 = y=0 mm) */
   footprintMask: Uint8Array;
+  /** Continuous [0..1] fused footprint field (0.5 mm/px) for sub-pixel extraction & brush edits */
+  softFootprintField?: Float32Array | null;
+  /** High-resolution (0.25 mm + photo-edge refined) mat-space contour before brush overrides */
+  refinedMatSpacePolygon?: Point2D[];
   /** Height map in mm (0.5 mm/px; > 0 only in 3D Visual Hull mode) */
   heightMapMm: Float32Array;
   /** Extracted & simplified CCW outer contour centered at bounding-box midpoint (mm) */
@@ -81,6 +90,7 @@ export interface ReconstructionResult {
 }
 
 const RECT_STEP_MM = 0.5;
+const HI_RES_STEP_MM = 0.25;
 
 function sampleBilinearRgba(
   rgba: Uint8ClampedArray,
@@ -254,10 +264,21 @@ function morphFilterBinaryMask(mask: Uint8Array, w: number, h: number): Uint8Arr
   return tmp;
 }
 
+interface IlluminationModel {
+  c0: number;
+  c1: number;
+  c2: number;
+  paperCr: number;
+  paperCg: number;
+  paperCb: number;
+}
+
 /**
  * Rectifies a calibrated photo onto the `0.5 mm/px` mat grid and segments foreground pixels
  * using smooth illumination removal + `7×7` zero-mean NCC lattice occlusion (Audit Fix P0-5)
  * + chromaticity delta + interior-seeded hysteresis growth across overhanging border markers.
+ * Also preserves the continuous `[0..1]` foreground score field (`0.5` = decision boundary)
+ * for sub-pixel contour extraction and high-resolution boundary-band carving.
  */
 function segmentRectifiedView(
   photo: CapturePhotoInput,
@@ -265,7 +286,7 @@ function segmentRectifiedView(
   spec: CalibrationMatSpec,
   refGrid: { width: number; height: number; stepMm: number; gray: Float32Array },
   settings: SegmentationSettings,
-): { mask: Uint8Array; rectifiedRgba: Uint8ClampedArray } {
+): { mask: Uint8Array; softScore: Float32Array; rectifiedRgba: Uint8ClampedArray; illum: IlluminationModel } {
   const gw = refGrid.width;
   const gh = refGrid.height;
   const stepMm = refGrid.stepMm;
@@ -374,6 +395,7 @@ function segmentRectifiedView(
   };
 
   const seedMask = new Uint8Array(n);
+  const rawSoft = new Float32Array(n);
 
   for (let y = capY0; y <= capY1; y++) {
     const rOff = y * gw;
@@ -446,6 +468,7 @@ function segmentRectifiedView(
         darkScore * shadowGate,
       );
 
+      rawSoft[idx] = Math.max(0, Math.min(1, 0.5 + (fgScore - thresh) / 0.28));
       if (fgScore >= thresh) {
         seedMask[idx] = 1;
       }
@@ -513,14 +536,40 @@ function segmentRectifiedView(
         obsG[nb] / rgbSum - illum.paperCg,
         obsB[nb] / rgbSum - illum.paperCb,
       );
-      if (Math.abs(normG - refG) > 0.24 || chromaDist > 0.08) {
+      const borderContrast = Math.max(Math.abs(normG - refG), chromaDist * 3.0);
+      if (borderContrast > 0.24) {
         cleaned[nb] = 1;
+        rawSoft[nb] = Math.max(0.55, Math.min(1, 0.5 + (borderContrast - 0.24) / 0.24));
         queue[tail++] = nb;
       }
     }
   }
 
-  return { mask: cleaned, rectifiedRgba };
+  // Reconcile softScore with morphological cleanup: preserve continuous sub-pixel slope across
+  // boundaries while honoring morphological polarity so rejected border speckles never re-expand edges.
+  const softScore = new Float32Array(n);
+  for (let y = 1; y < gh - 1; y++) {
+    const r = y * gw;
+    for (let x = 1; x < gw - 1; x++) {
+      const idx = r + x;
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const rr = (y + dy) * gw;
+        for (let dx = -1; dx <= 1; dx++) sum += cleaned[rr + x + dx];
+      }
+      if (sum === 0) {
+        softScore[idx] = Math.min(rawSoft[idx], 0.12);
+      } else if (sum === 9) {
+        softScore[idx] = Math.max(rawSoft[idx], 0.88);
+      } else if (cleaned[idx] === 1) {
+        softScore[idx] = Math.max(0.52, rawSoft[idx]);
+      } else {
+        softScore[idx] = Math.min(0.48, rawSoft[idx]);
+      }
+    }
+  }
+
+  return { mask: cleaned, softScore, rectifiedRgba, illum };
 }
 
 function buildMaskIntegral(mask: Uint8Array, w: number, h: number): Int32Array {
@@ -689,9 +738,417 @@ function carveVisualHull3D(
   return { footprintMask, heightMapMm };
 }
 
+function sampleBilinearFloat(
+  buf: Float32Array,
+  w: number,
+  h: number,
+  fx: number,
+  fy: number,
+): number {
+  const cx = Math.max(0, Math.min(w - 1.001, fx));
+  const cy = Math.max(0, Math.min(h - 1.001, fy));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const tx = cx - x0;
+  const ty = cy - y0;
+  const r0 = y0 * w + x0;
+  const r1 = r0 + w;
+  return (
+    buf[r0] * (1 - tx) * (1 - ty) +
+    buf[r0 + 1] * tx * (1 - ty) +
+    buf[r1] * (1 - tx) * ty +
+    buf[r1 + 1] * tx * ty
+  );
+}
+
+function smoothScalarField3x3(src: Float32Array, w: number, h: number): Float32Array {
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const ym = Math.max(0, y - 1) * w;
+    const y0 = y * w;
+    const yp = Math.min(h - 1, y + 1) * w;
+    for (let x = 0; x < w; x++) {
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(w - 1, x + 1);
+      out[y0 + x] =
+        (src[ym + xm] +
+          2 * src[ym + x] +
+          src[ym + xp] +
+          2 * src[y0 + xm] +
+          4 * src[y0 + x] +
+          2 * src[y0 + xp] +
+          src[yp + xm] +
+          2 * src[yp + x] +
+          src[yp + xp]) /
+        16;
+    }
+  }
+  return out;
+}
+
+interface SnapViewContext {
+  photo: CapturePhotoInput;
+  pose: CameraViewPose;
+  illum: IlluminationModel;
+}
+
 /**
- * Extracts the largest clean outer contour in mm from a binary `0.5 mm/px` footprint mask,
- * applying `matScaleFactor`, optional single-photo parallax shrink, and Ruler Lock scale.
+ * Normal-gated multi-view sub-pixel edge snapping:
+ * For each contour vertex `P` with outward normal `N`, selects the calibrated camera sitting
+ * on the OUTSIDE of wall `N` (`(P - C_v) · N < 0`), where the tool's roof projects inward over
+ * itself so the outer silhouette boundary in the original camera image lies at the EXACT
+ * `Z = 0` ground-contact base with ZERO height parallax!
+ *
+ * Uses shadow-suppressed contrast, skips printed mat ink/gridlines (`refG < 0.88`), applies a
+ * strictly symmetric 5-tap derivative with exact parabolic sub-pixel interpolation, and runs
+ * a tangential 5-point median + 3-point Gaussian filter along straight/smooth runs to eliminate
+ * single-pixel spikes while locking edges to sub-millimeter photo precision.
+ */
+function snapContourToPhotoEdges(
+  contour: Point2D[],
+  snapViews: SnapViewContext[],
+  refGrid: { width: number; height: number; stepMm: number; gray: Float32Array },
+  shadowSuppression: number,
+): Point2D[] {
+  const n = contour.length;
+  if (n < 8 || snapViews.length === 0) return contour;
+
+  const refW = refGrid.width;
+  const refH = refGrid.height;
+  const refStep = refGrid.stepMm;
+  const matW = refW * refStep;
+  const matH = refH * refStep;
+  const rgbTmp: [number, number, number] = [0, 0, 0];
+
+  const halfSamples = 9; // ±0.9 mm at 0.1 mm step
+  const stepS = 0.1;
+  const profileLen = halfSamples * 2 + 1;
+  const profile = new Float32Array(profileLen);
+  const validS = new Uint8Array(profileLen);
+  const gradArr = new Float32Array(profileLen);
+
+  const normalsX = new Float32Array(n);
+  const normalsY = new Float32Array(n);
+  const rawShift = new Float32Array(n);
+  const hasShift = new Uint8Array(n);
+  const isCorner = new Uint8Array(n);
+  const span = Math.min(3, Math.floor(n / 6));
+
+  for (let i = 0; i < n; i++) {
+    const p = contour[i];
+    const pPrev = contour[(i - span + n) % n];
+    const pNext = contour[(i + span) % n];
+    const tx = pNext[0] - pPrev[0];
+    const ty = pNext[1] - pPrev[1];
+    const tLen = Math.hypot(tx, ty);
+    if (tLen < 1e-5) continue;
+
+    // Detect sharp corners so tangential shift filtering doesn't smear across 90° edges
+    const ux = p[0] - pPrev[0];
+    const uy = p[1] - pPrev[1];
+    const vx = pNext[0] - p[0];
+    const vy = pNext[1] - p[1];
+    const lu = Math.hypot(ux, uy);
+    const lv = Math.hypot(vx, vy);
+    if (lu > 1e-5 && lv > 1e-5) {
+      const cosA = Math.max(-1, Math.min(1, (ux * vx + uy * vy) / (lu * lv)));
+      if (cosA < 0.82) {
+        isCorner[i] = 1;
+        continue;
+      }
+    }
+
+    // Outward normal for CCW contour: right-hand perpendicular (ty, -tx)
+    const nx = ty / tLen;
+    const ny = -tx / tLen;
+    normalsX[i] = nx;
+    normalsY[i] = ny;
+
+    // Pick the camera most directly facing outward normal N (strictly on the outside of this wall!)
+    let bestView: SnapViewContext | null = null;
+    let bestAlign = -0.18;
+    for (let v = 0; v < snapViews.length; v++) {
+      const sv = snapViews[v];
+      const dx = p[0] - sv.pose.cameraCenterMm[0];
+      const dy = p[1] - sv.pose.cameraCenterMm[1];
+      const horizDist = Math.hypot(dx, dy);
+      if (horizDist < 25) continue;
+      const align = (dx * nx + dy * ny) / horizDist;
+      if (align < bestAlign) {
+        bestAlign = align;
+        bestView = sv;
+      }
+    }
+    if (!bestView) continue;
+
+    let inkHit = false;
+    let outOfBounds = false;
+    for (let k = 0; k < profileLen; k++) {
+      const s = (k - halfSamples) * stepS;
+      const wx = p[0] + nx * s;
+      const wy = p[1] + ny * s;
+      const refG = sampleBilinearFloat(refGrid.gray, refW, refH, wx / refStep - 0.5, wy / refStep - 0.5) / 0.98;
+      // Skip edge snapping wherever the normal profile crosses printed mat grid ticks/crosshairs
+      if (refG < 0.88 && Math.abs(s) <= 0.65) {
+        inkHit = true;
+        break;
+      }
+      const uv = projectWorldPointToImage(bestView.pose, wx, wy, 0);
+      if (
+        !uv ||
+        !sampleBilinearRgba(bestView.photo.rgba, bestView.photo.width, bestView.photo.height, uv[0], uv[1], rgbTmp)
+      ) {
+        validS[k] = 0;
+        outOfBounds = true;
+        break;
+      }
+      validS[k] = 1;
+      const r = rgbTmp[0] / 255;
+      const g = rgbTmp[1] / 255;
+      const b = rgbTmp[2] / 255;
+      const obsG = 0.299 * r + 0.587 * g + 0.114 * b;
+      const expPaper = Math.max(
+        0.25,
+        bestView.illum.c0 + bestView.illum.c1 * (wx / matW) + bestView.illum.c2 * (wy / matH),
+      );
+      const normG = obsG / expPaper;
+      const rgbSum = r + g + b + 1e-4;
+      const chromaDist = Math.hypot(
+        r / rgbSum - bestView.illum.paperCr,
+        g / rgbSum - bestView.illum.paperCg,
+        b / rgbSum - bestView.illum.paperCb,
+      );
+      let lumDiff = Math.abs(normG - refG);
+      // Attenuate neutral cast shadows (same physics as segmentRectifiedView) so edges never snap to shadows
+      if (normG < refG && chromaDist < 0.045 && normG >= 0.36) {
+        lumDiff *= Math.max(0.15, 1.0 - shadowSuppression * 0.88);
+      }
+      profile[k] = Math.max(lumDiff, chromaDist * 2.4);
+    }
+    if (inkHit || outOfBounds) continue;
+
+    // Strictly symmetric 5-tap inward->outward derivative centered at k (zero half-sample bias!)
+    gradArr.fill(0);
+    for (let k = 2; k <= profileLen - 3; k++) {
+      gradArr[k] = (profile[k - 2] + 2 * profile[k - 1] - 2 * profile[k + 1] - profile[k + 2]) / 3;
+    }
+
+    // Search within ±0.40 mm of the 0.25 mm iso-contour for strongest inward->outward edge
+    let bestK = -1;
+    let bestGrad = 0;
+    const searchLo = halfSamples - 4;
+    const searchHi = halfSamples + 4;
+    for (let k = searchLo; k <= searchHi; k++) {
+      if (gradArr[k] > bestGrad) {
+        bestGrad = gradArr[k];
+        bestK = k;
+      }
+    }
+
+    if (bestK >= 3 && bestK <= profileLen - 4 && bestGrad >= 0.18) {
+      const gL = gradArr[bestK - 1];
+      const gC = gradArr[bestK];
+      const gR = gradArr[bestK + 1];
+      const denom = gL - 2 * gC + gR;
+      const subOffset = Math.abs(denom) > 1e-4 ? Math.max(-0.5, Math.min(0.5, (0.5 * (gL - gR)) / denom)) : 0;
+      const shiftMm = Math.max(-0.38, Math.min(0.38, (bestK - halfSamples + subOffset) * stepS));
+      rawShift[i] = shiftMm;
+      hasShift[i] = 1;
+    }
+  }
+
+  // Tangential 5-point median filter (kills isolated spikes) + 3-point Gaussian smoothing along edges
+  const medShift = new Float32Array(n);
+  const win = [0, 0, 0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    if (!hasShift[i] || isCorner[i]) continue;
+    let cnt = 0;
+    for (let d = -2; d <= 2; d++) {
+      const idx = (i + d + n) % n;
+      if (hasShift[idx] && !isCorner[idx]) {
+        win[cnt++] = rawShift[idx];
+      }
+    }
+    if (cnt >= 3) {
+      // Partial insertion sort for small cnt <= 5
+      for (let a = 1; a < cnt; a++) {
+        const val = win[a];
+        let b = a - 1;
+        while (b >= 0 && win[b] > val) {
+          win[b + 1] = win[b];
+          b--;
+        }
+        win[b + 1] = val;
+      }
+      medShift[i] = win[cnt >> 1];
+    }
+  }
+
+  const out: Point2D[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = contour[i];
+    if (isCorner[i] || !hasShift[i]) {
+      out[i] = [p[0], p[1]];
+      continue;
+    }
+    const prevIdx = (i - 1 + n) % n;
+    const nextIdx = (i + 1) % n;
+    const smoothS =
+      0.25 * (isCorner[prevIdx] ? medShift[i] : medShift[prevIdx]) +
+      0.5 * medShift[i] +
+      0.25 * (isCorner[nextIdx] ? medShift[i] : medShift[nextIdx]);
+    const finalS = smoothS * 0.72;
+    out[i] = [p[0] + normalsX[i] * finalS, p[1] + normalsY[i] * finalS];
+  }
+
+  return isPolygonSimple(out) ? ensureCCW(out) : contour;
+}
+
+/**
+ * Adaptive 0.25 mm/px Boundary-Band High-Resolution Carving + Direct Photo Sub-Pixel Refinement:
+ * Refines only the ±2.0 mm perimeter band around the coarse 0.5 mm silhouette at 4× pixel density
+ * (0.25 mm XY at the true ground-contact plane), then snaps contour vertices onto exact parallax-free
+ * sub-pixel gradients in the facing original camera photo before smoothing and CAD regularization.
+ */
+function extractHighResRefinedContour(
+  coarseMask: Uint8Array,
+  gw: number,
+  gh: number,
+  coarseStepMm: number,
+  activeViews: Array<{ pose: CameraViewPose; softScore: Float32Array }>,
+  use3D: boolean,
+  snapViews: SnapViewContext[],
+  refGrid: { width: number; height: number; stepMm: number; gray: Float32Array },
+  shadowSuppression: number,
+): Point2D[] | null {
+  let minGx = gw;
+  let maxGx = -1;
+  let minGy = gh;
+  let maxGy = -1;
+  for (let y = 0; y < gh; y++) {
+    const r = y * gw;
+    for (let x = 0; x < gw; x++) {
+      if (coarseMask[r + x]) {
+        if (x < minGx) minGx = x;
+        if (x > maxGx) maxGx = x;
+        if (y < minGy) minGy = y;
+        if (y > maxGy) maxGy = y;
+      }
+    }
+  }
+  if (maxGx < minGx || maxGy < minGy) return null;
+
+  const padCoarse = 7; // 3.5 mm ROI padding around object
+  const rx0 = Math.max(2, minGx - padCoarse);
+  const ry0 = Math.max(2, minGy - padCoarse);
+  const rx1 = Math.min(gw - 3, maxGx + padCoarse);
+  const ry1 = Math.min(gh - 3, maxGy + padCoarse);
+
+  const originX = rx0 * coarseStepMm;
+  const originY = ry0 * coarseStepMm;
+  const hiStep = HI_RES_STEP_MM;
+  const scaleRatio = Math.round(coarseStepMm / hiStep); // 2
+  const hiW = (rx1 - rx0 + 1) * scaleRatio;
+  const hiH = (ry1 - ry0 + 1) * scaleRatio;
+  if (hiW < 8 || hiH < 8 || hiW * hiH > 1_200_000) return null;
+
+  // Build coarse 5×5 SAT to classify core-inside, core-outside, and ±1.5 mm boundary band in O(1)
+  const coarseSat = buildMaskIntegral(coarseMask, gw, gh);
+  const w1 = gw + 1;
+  const boxSumCoarse = (x0: number, y0: number, x1: number, y1: number) =>
+    coarseSat[y1 * w1 + x1] - coarseSat[y0 * w1 + x1] - coarseSat[y1 * w1 + x0] + coarseSat[y0 * w1 + x0];
+
+  const hiField = new Float32Array(hiW * hiH);
+  const minInBoundsViews = Math.min(2, activeViews.length);
+  // True ground-contact contact height (z = 0.35 mm): eliminates elevated overhang expansion
+  const contactZ = 0.35;
+
+  const viewCams = activeViews.map((v) => ({
+    cx: v.pose.cameraCenterMm[0],
+    cy: v.pose.cameraCenterMm[1],
+    cz: v.pose.cameraCenterMm[2],
+    soft: v.softScore,
+  }));
+
+  for (let hy = 0; hy < hiH; hy++) {
+    const wy = originY + (hy + 0.5) * hiStep;
+    const gyC = Math.floor(wy / coarseStepMm);
+    const by0 = Math.max(0, gyC - 2);
+    const by1 = Math.min(gh, gyC + 3);
+    const rowOff = hy * hiW;
+
+    for (let hx = 0; hx < hiW; hx++) {
+      const wx = originX + (hx + 0.5) * hiStep;
+      const gxC = Math.floor(wx / coarseStepMm);
+      const bx0 = Math.max(0, gxC - 2);
+      const bx1 = Math.min(gw, gxC + 3);
+      const area = (bx1 - bx0) * (by1 - by0);
+      const sum = boxSumCoarse(bx0, by0, bx1, by1);
+
+      if (sum === 0) {
+        hiField[rowOff + hx] = 0.0;
+        continue;
+      }
+      if (sum === area) {
+        hiField[rowOff + hx] = 1.0;
+        continue;
+      }
+
+      // Boundary band: evaluate continuous multi-view ground-contact intersection at 0.25 mm XY
+      if (use3D) {
+        let minViewScore = 1.0;
+        let inBounds = 0;
+        for (let v = 0; v < viewCams.length; v++) {
+          const vc = viewCams[v];
+          if (vc.cz <= contactZ + 10) continue;
+          const t = vc.cz / (vc.cz - contactZ);
+          const projX = vc.cx + t * (wx - vc.cx);
+          const projY = vc.cy + t * (wy - vc.cy);
+          const fx = projX / coarseStepMm - 0.5;
+          const fy = projY / coarseStepMm - 0.5;
+          if (fx >= 0 && fx < gw - 1 && fy >= 0 && fy < gh - 1) {
+            inBounds++;
+            const s = sampleBilinearFloat(vc.soft, gw, gh, fx, fy);
+            if (s < minViewScore) minViewScore = s;
+          }
+        }
+        hiField[rowOff + hx] = inBounds >= minInBoundsViews ? minViewScore : 0.0;
+      } else {
+        const fx = wx / coarseStepMm - 0.5;
+        const fy = wy / coarseStepMm - 0.5;
+        hiField[rowOff + hx] = sampleBilinearFloat(viewCams[0].soft, gw, gh, fx, fy);
+      }
+    }
+  }
+
+  const smoothHi = smoothScalarField3x3(hiField, hiW, hiH);
+  const loops = extractMarchingSquaresContours(smoothHi, hiW, hiH, 0.5, originX, originY, hiStep);
+  let bestLoop: Point2D[] = [];
+  let bestArea = 0;
+  for (const loop of loops) {
+    const area = signedPolygonArea(loop);
+    if (area > bestArea) {
+      bestArea = area;
+      bestLoop = loop;
+    }
+  }
+  if (bestLoop.length < 4 || bestArea < 16) return null;
+
+  // In multi-view mode, snap each edge directly to the parallax-free facing camera photo!
+  const refinedLoop = use3D
+    ? snapContourToPhotoEdges(ensureCCW(bestLoop), snapViews, refGrid, shadowSuppression)
+    : ensureCCW(bestLoop);
+  // Corner-preserving Taubin smoothing + automatic CAD straight-edge & orthogonal corner regularization
+  const smoothed = smoothPolygonPreserveCorners(refinedLoop, 5, 32, 2.5);
+  const regularized = regularizeCadPolygon(smoothed);
+  return regularized.length >= 3 ? regularized : simplifyClosedPolygon(smoothed, 0.18, 0.35);
+}
+
+/**
+ * Extracts the largest clean outer contour in mm from a `0.5 mm/px` footprint mask (or continuous
+ * soft field / pre-refined high-resolution contour), applying corner-preserving smoothing,
+ * automatic CAD line & corner regularization, `matScaleFactor`, optional single-photo parallax
+ * shrink, and Ruler Lock scale.
  */
 export function extractPartPolygonFromMask(
   mask: Uint8Array,
@@ -702,29 +1159,47 @@ export function extractPartPolygonFromMask(
     matScaleFactor: number;
     rulerScaleMultiplier?: number;
     singlePhotoParallax?: { camX: number; camY: number; camZ: number; heightMm: number };
+    softField?: Float32Array | null;
+    precomputedMatSpacePolygon?: Point2D[] | null;
   },
 ): { polygon: Point2D[]; matSpacePolygon: Point2D[]; widthMm: number; depthMm: number } {
-  const field = new Float32Array(gw * gh);
-  for (let i = 0; i < field.length; i++) {
-    field[i] = mask[i] ? 1.0 : 0.0;
-  }
+  let matSpacePolygon: Point2D[];
 
-  const loops = extractMarchingSquaresContours(field, gw, gh, 0.5, 0, 0, stepMm);
-  let bestLoop: Point2D[] = [];
-  let bestArea = 0;
-  for (const loop of loops) {
-    const area = signedPolygonArea(loop);
-    if (area > bestArea) {
-      bestArea = area;
-      bestLoop = loop;
+  if (options.precomputedMatSpacePolygon && options.precomputedMatSpacePolygon.length >= 3) {
+    matSpacePolygon = ensureCCW(options.precomputedMatSpacePolygon);
+  } else {
+    const rawField = new Float32Array(gw * gh);
+    if (options.softField && options.softField.length === mask.length) {
+      for (let i = 0; i < rawField.length; i++) {
+        rawField[i] = options.softField[i];
+      }
+    } else {
+      for (let i = 0; i < rawField.length; i++) {
+        rawField[i] = mask[i] ? 1.0 : 0.0;
+      }
     }
+
+    // Light separable 3×3 smoothing converts binary/soft steps into continuous sub-pixel transitions
+    const smoothField = smoothScalarField3x3(rawField, gw, gh);
+    const loops = extractMarchingSquaresContours(smoothField, gw, gh, 0.5, 0, 0, stepMm);
+    let bestLoop: Point2D[] = [];
+    let bestArea = 0;
+    for (const loop of loops) {
+      const area = signedPolygonArea(loop);
+      if (area > bestArea) {
+        bestArea = area;
+        bestLoop = loop;
+      }
+    }
+
+    if (bestLoop.length < 3 || bestArea < 16) {
+      return { polygon: [], matSpacePolygon: [], widthMm: 0, depthMm: 0 };
+    }
+
+    const smoothed = smoothPolygonPreserveCorners(ensureCCW(bestLoop), 4, 28, 2.0);
+    matSpacePolygon = regularizeCadPolygon(smoothed);
   }
 
-  if (bestLoop.length < 3 || bestArea < 16) {
-    return { polygon: [], matSpacePolygon: [], widthMm: 0, depthMm: 0 };
-  }
-
-  const matSpacePolygon = simplifyClosedPolygon(ensureCCW(bestLoop), 0.25, 0.45);
   let scaled = matSpacePolygon.map(([x, y]): Point2D => [x, y]);
 
   // Optional single-photo radial parallax shrink toward camera optical center projected onto Z=0
@@ -876,7 +1351,10 @@ export function reconstructPartFromViews(
   const calibration = solveMultiViewPoses(detections, matSpec);
 
   // 3. Segment each calibrated view against the known analytical reference mat
+  const illumByViewId = new Map<string, IlluminationModel>();
+  const photoByViewId = new Map<string, CapturePhotoInput>();
   const views: PerViewAnalysis[] = photos.map((photo, idx) => {
+    photoByViewId.set(photo.id, photo);
     const pose = calibration.poses[idx];
     const markers = detections[idx].markers;
     if (!pose) {
@@ -887,6 +1365,7 @@ export function reconstructPartFromViews(
         pose: null,
         markers,
         rectifiedMask: null,
+        rectifiedSoftScore: null,
         rectifiedRgba: null,
         suspectMoved: false,
         warning:
@@ -897,6 +1376,7 @@ export function reconstructPartFromViews(
     }
 
     const seg = segmentRectifiedView(photo, pose, matSpec, refGrid, settings);
+    illumByViewId.set(photo.id, seg.illum);
     let warning: string | null = null;
     if (pose.rmsErrorMm > 2.0) {
       warning = `High calibration error (${pose.rmsErrorMm.toFixed(1)} mm RMS) — mat looks curved or blurry.`;
@@ -911,6 +1391,7 @@ export function reconstructPartFromViews(
       pose,
       markers,
       rectifiedMask: seg.mask,
+      rectifiedSoftScore: seg.softScore,
       rectifiedRgba: seg.rectifiedRgba,
       suspectMoved: false,
       warning,
@@ -936,6 +1417,8 @@ export function reconstructPartFromViews(
       stepMm: RECT_STEP_MM,
       primaryRectifiedRgba: null,
       footprintMask: new Uint8Array(gw * gh),
+      softFootprintField: null,
+      refinedMatSpacePolygon: [],
       heightMapMm: new Float32Array(gw * gh),
       polygon: [],
       matSpacePolygon: [],
@@ -957,6 +1440,7 @@ export function reconstructPartFromViews(
 
   let footprintMask: Uint8Array;
   let heightMapMm: Float32Array;
+  const softFootprintField = new Float32Array(gw * gh);
 
   if (use3D) {
     const activeInputs = enabledValid.map((v) => ({
@@ -966,6 +1450,35 @@ export function reconstructPartFromViews(
     const carved = carveVisualHull3D(activeInputs, gw, gh, RECT_STEP_MM);
     footprintMask = carved.footprintMask;
     heightMapMm = carved.heightMapMm;
+
+    // Build continuous 0.5 mm fused soft field (min over active views at Z=0.5 mm) for smooth brush edits
+    const softViews = enabledValid.map((v) => ({
+      cx: v.pose!.cameraCenterMm[0],
+      cy: v.pose!.cameraCenterMm[1],
+      cz: v.pose!.cameraCenterMm[2],
+      soft: v.rectifiedSoftScore!,
+    }));
+    for (let y = 0; y < gh; y++) {
+      const wy = (y + 0.5) * RECT_STEP_MM;
+      const r = y * gw;
+      for (let x = 0; x < gw; x++) {
+        const wx = (x + 0.5) * RECT_STEP_MM;
+        let minS = 1.0;
+        let inB = 0;
+        for (let v = 0; v < softViews.length; v++) {
+          const sv = softViews[v];
+          const t = sv.cz / Math.max(10, sv.cz - 0.5);
+          const fx = (sv.cx + t * (wx - sv.cx)) / RECT_STEP_MM - 0.5;
+          const fy = (sv.cy + t * (wy - sv.cy)) / RECT_STEP_MM - 0.5;
+          if (fx >= 0 && fx < gw - 1 && fy >= 0 && fy < gh - 1) {
+            inB++;
+            const s = sampleBilinearFloat(sv.soft, gw, gh, fx, fy);
+            if (s < minS) minS = s;
+          }
+        }
+        softFootprintField[r + x] = inB >= Math.min(2, softViews.length) ? minS : footprintMask[r + x] ? 0.9 : 0.1;
+      }
+    }
 
     // Audit Fix B5: Moved-object anomaly detection via leave-one-out area check when >= 3 views active
     if (enabledValid.length >= 3) {
@@ -990,13 +1503,55 @@ export function reconstructPartFromViews(
   } else {
     footprintMask = new Uint8Array(primary.rectifiedMask!);
     heightMapMm = new Float32Array(gw * gh);
+    if (primary.rectifiedSoftScore) {
+      softFootprintField.set(primary.rectifiedSoftScore);
+    } else {
+      for (let i = 0; i < footprintMask.length; i++) softFootprintField[i] = footprintMask[i] ? 1.0 : 0.0;
+    }
   }
 
   // Apply optional interactive Paint/Erase brush override mask (0 = none, 1 = force fg, 2 = force bg)
+  let hasBrushOverride = false;
   if (brushOverrideMask && brushOverrideMask.length === footprintMask.length) {
     for (let i = 0; i < footprintMask.length; i++) {
-      if (brushOverrideMask[i] === 1) footprintMask[i] = 1;
-      else if (brushOverrideMask[i] === 2) footprintMask[i] = 0;
+      if (brushOverrideMask[i] === 1) {
+        footprintMask[i] = 1;
+        softFootprintField[i] = 1.0;
+        hasBrushOverride = true;
+      } else if (brushOverrideMask[i] === 2) {
+        footprintMask[i] = 0;
+        softFootprintField[i] = 0.0;
+        hasBrushOverride = true;
+      }
+    }
+  }
+
+  // Adaptive 0.25 mm boundary-band high-res carving + normal-gated parallax-free photo edge snapping
+  let refinedMatSpacePolygon: Point2D[] | null = null;
+  if (!hasBrushOverride) {
+    const activeSoftViews = enabledValid
+      .filter((v) => v.pose && v.rectifiedSoftScore)
+      .map((v) => ({ pose: v.pose!, softScore: v.rectifiedSoftScore! }));
+    const snapViews: SnapViewContext[] = [];
+    for (const v of enabledValid) {
+      const ph = photoByViewId.get(v.id);
+      const il = illumByViewId.get(v.id);
+      if (ph && v.pose && il) {
+        snapViews.push({ photo: ph, pose: v.pose, illum: il });
+      }
+    }
+    if (activeSoftViews.length > 0 && snapViews.length > 0) {
+      refinedMatSpacePolygon = extractHighResRefinedContour(
+        footprintMask,
+        gw,
+        gh,
+        RECT_STEP_MM,
+        activeSoftViews,
+        use3D,
+        snapViews,
+        refGrid,
+        settings.shadowSuppression,
+      );
     }
   }
 
@@ -1015,6 +1570,8 @@ export function reconstructPartFromViews(
   const extracted = extractPartPolygonFromMask(footprintMask, gw, gh, RECT_STEP_MM, {
     matScaleFactor: settings.matScaleFactor || 1.0,
     rulerScaleMultiplier: settings.rulerScaleMultiplier || 1.0,
+    softField: softFootprintField,
+    precomputedMatSpacePolygon: refinedMatSpacePolygon,
     singlePhotoParallax:
       !use3D && settings.applySinglePhotoParallax && settings.manualHeightMm
         ? {
@@ -1040,6 +1597,8 @@ export function reconstructPartFromViews(
     stepMm: RECT_STEP_MM,
     primaryRectifiedRgba: primary.rectifiedRgba,
     footprintMask,
+    softFootprintField,
+    refinedMatSpacePolygon: refinedMatSpacePolygon ?? extracted.matSpacePolygon,
     heightMapMm,
     polygon: extracted.polygon,
     matSpacePolygon: extracted.matSpacePolygon,

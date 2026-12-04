@@ -452,6 +452,746 @@ export function simplifyClosedPolygon(pts: Point2D[], epsilonMm: number, minEdge
 }
 
 /**
+ * Corner-preserving zero-shrinkage Taubin (λ/μ) smoothing for closed 2D contours.
+ * Eliminates pixel/voxel staircase jitter along curves and walls while pinning sharp
+ * machined corners (detected over a scale-invariant ~2.0 mm chord window) in place.
+ */
+export function smoothPolygonPreserveCorners(
+  pts: Point2D[],
+  iterations = 4,
+  cornerAngleDeg = 28,
+  chordSpanMm = 2.0,
+): Point2D[] {
+  const input = ensureCCW(pts);
+  const n = input.length;
+  if (n < 6 || iterations <= 0) return input;
+
+  // Compute chord-window turning angle at each vertex (immune to single-pixel staircases)
+  const rawLock = new Float32Array(n);
+  const walkBack = (idx: number): Point2D => {
+    let acc = 0;
+    let cur = idx;
+    const maxSteps = Math.min(n - 2, 24);
+    for (let s = 0; s < maxSteps; s++) {
+      const prev = (cur - 1 + n) % n;
+      acc += Math.hypot(input[cur][0] - input[prev][0], input[cur][1] - input[prev][1]);
+      cur = prev;
+      if (acc >= chordSpanMm) break;
+    }
+    return input[cur];
+  };
+  const walkFwd = (idx: number): Point2D => {
+    let acc = 0;
+    let cur = idx;
+    const maxSteps = Math.min(n - 2, 24);
+    for (let s = 0; s < maxSteps; s++) {
+      const next = (cur + 1) % n;
+      acc += Math.hypot(input[next][0] - input[cur][0], input[next][1] - input[cur][1]);
+      cur = next;
+      if (acc >= chordSpanMm) break;
+    }
+    return input[cur];
+  };
+
+  const lowDeg = cornerAngleDeg * 0.55;
+  const degSpan = Math.max(1, cornerAngleDeg - lowDeg);
+  for (let i = 0; i < n; i++) {
+    const pPrev = walkBack(i);
+    const pCurr = input[i];
+    const pNext = walkFwd(i);
+    const ux = pCurr[0] - pPrev[0];
+    const uy = pCurr[1] - pPrev[1];
+    const vx = pNext[0] - pCurr[0];
+    const vy = pNext[1] - pCurr[1];
+    const lu = Math.hypot(ux, uy);
+    const lv = Math.hypot(vx, vy);
+    if (lu < 1e-6 || lv < 1e-6) continue;
+    const cosA = Math.max(-1, Math.min(1, (ux * vx + uy * vy) / (lu * lv)));
+    const turnDeg = (Math.acos(cosA) * 180) / Math.PI;
+    if (turnDeg >= cornerAngleDeg) {
+      rawLock[i] = 1.0;
+    } else if (turnDeg > lowDeg) {
+      rawLock[i] = (turnDeg - lowDeg) / degSpan;
+    }
+  }
+
+  // Spread a soft lock shoulder to immediate ±1 neighbors so sharp corners stay crisp without ears
+  const lock = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const prev = (i - 1 + n) % n;
+    const next = (i + 1) % n;
+    lock[i] = Math.max(rawLock[i], 0.55 * rawLock[prev], 0.55 * rawLock[next]);
+  }
+
+  let cur: Point2D[] = input.map(([x, y]): Point2D => [x, y]);
+  const lambda = 0.40;
+  const mu = -0.42; // |mu| > lambda guarantees zero area shrinkage
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (const weight of [lambda, mu]) {
+      const next: Point2D[] = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const mob = 1 - lock[i];
+        if (mob <= 1e-4) {
+          next[i] = [cur[i][0], cur[i][1]];
+          continue;
+        }
+        const prev = cur[(i - 1 + n) % n];
+        const curr = cur[i];
+        const nxt = cur[(i + 1) % n];
+        const lx = 0.5 * (prev[0] + nxt[0]) - curr[0];
+        const ly = 0.5 * (prev[1] + nxt[1]) - curr[1];
+        next[i] = [curr[0] + weight * mob * lx, curr[1] + weight * mob * ly];
+      }
+      cur = next;
+    }
+  }
+
+  if (Math.abs(signedPolygonArea(cur)) > 4 && isPolygonSimple(cur)) {
+    return ensureCCW(cur);
+  }
+  return input;
+}
+
+/**
+ * Automatic CAD Line & Corner Regularization ("Snap Straight Edges"):
+ * - Identifies genuinely straight machined edges via Total-Least-Squares (PCA) regression
+ *   with an arc-bow rejection test so organic curves (tape measures, curved handles) stay smooth.
+ * - Estimates dominant tool orientation via length-weighted `4θ` circular mean and snaps
+ *   near-orthogonal (0°/90°) and 45° chamfer edges only when every point stays within tolerance.
+ * - Intersects adjacent straight edges analytically to restore crisp machined CAD corners,
+ *   while preserving wide physical fillets and curved segments seamlessly.
+ */
+export function regularizeCadPolygon(pts: Point2D[]): Point2D[] {
+  const src = ensureCCW(pts);
+  const n = src.length;
+  if (n < 6) return src;
+  const srcArea = Math.abs(signedPolygonArea(src));
+  if (srcArea < 16) return src;
+
+  // 1. Discover piecewise segment breakpoints via closed-loop Douglas-Peucker returning source indices
+  let aIdx = 0;
+  let bIdx = 1;
+  let maxDistSq = -1;
+  for (let i = 0; i < n; i++) {
+    const dSq = (src[i][0] - src[0][0]) ** 2 + (src[i][1] - src[0][1]) ** 2;
+    if (dSq > maxDistSq) {
+      maxDistSq = dSq;
+      aIdx = i;
+    }
+  }
+  maxDistSq = -1;
+  for (let i = 0; i < n; i++) {
+    const dSq = (src[i][0] - src[aIdx][0]) ** 2 + (src[i][1] - src[aIdx][1]) ** 2;
+    if (dSq > maxDistSq) {
+      maxDistSq = dSq;
+      bIdx = i;
+    }
+  }
+
+  const dpIndices = (chainIdx: number[], epsSq: number): number[] => {
+    if (chainIdx.length <= 2) return chainIdx;
+    const first = src[chainIdx[0]];
+    const last = src[chainIdx[chainIdx.length - 1]];
+    let maxD = -1;
+    let split = 1;
+    for (let i = 1; i < chainIdx.length - 1; i++) {
+      const d = distSqPointToSegment(src[chainIdx[i]], first, last);
+      if (d > maxD) {
+        maxD = d;
+        split = i;
+      }
+    }
+    if (maxD > epsSq) {
+      const left = dpIndices(chainIdx.slice(0, split + 1), epsSq);
+      const right = dpIndices(chainIdx.slice(split), epsSq);
+      return left.slice(0, -1).concat(right);
+    }
+    return [chainIdx[0], chainIdx[chainIdx.length - 1]];
+  };
+
+  const c1: number[] = [];
+  for (let i = aIdx; ; i = (i + 1) % n) {
+    c1.push(i);
+    if (i === bIdx) break;
+  }
+  const c2: number[] = [];
+  for (let i = bIdx; ; i = (i + 1) % n) {
+    c2.push(i);
+    if (i === aIdx) break;
+  }
+
+  const detectEpsSq = 0.85 * 0.85;
+  const bp1 = dpIndices(c1, detectEpsSq);
+  const bp2 = dpIndices(c2, detectEpsSq);
+  const breakpoints = bp1.slice(0, -1).concat(bp2.slice(0, -1));
+  if (breakpoints.length < 3) return simplifyClosedPolygon(src, 0.18, 0.35);
+
+  interface FittedLine {
+    mx: number;
+    my: number;
+    tx: number; // unit tangent along chain direction
+    ty: number;
+    nx: number; // unit normal (-ty, tx)
+    ny: number;
+    d: number; // nx * x + ny * y = d
+    angle: number;
+    length: number;
+  }
+
+  interface ChainSeg {
+    kind: 'line' | 'curve';
+    points: Point2D[];
+    line?: FittedLine;
+  }
+
+  const chainArcLen = (chain: Point2D[]): number => {
+    let total = 0;
+    for (let i = 1; i < chain.length; i++) {
+      total += Math.hypot(chain[i][0] - chain[i - 1][0], chain[i][1] - chain[i - 1][1]);
+    }
+    return total;
+  };
+
+  const fitTlsLine = (chain: Point2D[]): { line: FittedLine; rms: number; maxDev: number; isBowedArc: boolean } => {
+    const fullM = chain.length;
+    const fullChord = Math.hypot(
+      chain[fullM - 1][0] - chain[0][0],
+      chain[fullM - 1][1] - chain[0][1],
+    );
+
+    // Trim up to min(2.2 mm, 12% of chord) from each endpoint on long walls (>= 16 mm) so blur-rounded
+    // 90° corners never bias a fitted straight wall inward, while keeping short circular chords untouched!
+    let iStart = 0;
+    let iEnd = fullM - 1;
+    const trimMm = fullChord >= 16 ? Math.min(2.2, fullChord * 0.12) : 0;
+    if (fullM >= 12 && trimMm > 0.3) {
+      let acc = 0;
+      while (iStart + 3 < iEnd - 3) {
+        acc += Math.hypot(chain[iStart + 1][0] - chain[iStart][0], chain[iStart + 1][1] - chain[iStart][1]);
+        iStart++;
+        if (acc >= trimMm) break;
+      }
+      acc = 0;
+      while (iEnd - 3 > iStart + 3) {
+        acc += Math.hypot(chain[iEnd][0] - chain[iEnd - 1][0], chain[iEnd][1] - chain[iEnd - 1][1]);
+        iEnd--;
+        if (acc >= trimMm) break;
+      }
+    }
+    const core = iEnd - iStart + 1 >= 6 ? chain.slice(iStart, iEnd + 1) : chain;
+    const m = core.length;
+
+    let mx = 0;
+    let my = 0;
+    for (let i = 0; i < m; i++) {
+      mx += core[i][0];
+      my += core[i][1];
+    }
+    mx /= m;
+    my /= m;
+
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    for (let i = 0; i < m; i++) {
+      const dx = core[i][0] - mx;
+      const dy = core[i][1] - my;
+      sxx += dx * dx;
+      syy += dy * dy;
+      sxy += dx * dy;
+    }
+    let angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    let tx = Math.cos(angle);
+    let ty = Math.sin(angle);
+    const cdx = core[m - 1][0] - core[0][0];
+    const cdy = core[m - 1][1] - core[0][1];
+    const coreChord = Math.hypot(cdx, cdy);
+    if (cdx * tx + cdy * ty < 0) {
+      tx = -tx;
+      ty = -ty;
+      angle = Math.atan2(ty, tx);
+    }
+    const nx = -ty;
+    const ny = tx;
+    const d = nx * mx + ny * my;
+
+    let errSqSum = 0;
+    let maxDev = 0;
+    for (let i = 0; i < m; i++) {
+      const e = Math.abs(nx * core[i][0] + ny * core[i][1] - d);
+      errSqSum += e * e;
+      if (e > maxDev) maxDev = e;
+    }
+    const rms = Math.sqrt(errSqSum / m);
+
+    // Noise-immune 3-band quadratic arc-bow check relative to the TLS best-fit line:
+    // A true circular arc has left & right quarters shifted to ONE side of the TLS line and the
+    // middle half shifted to the OPPOSITE side (`estSagitta ≈ 0.85 * sagitta`), whereas a noisy
+    // straight machined wall averages near zero in every band regardless of noisy endpoints!
+    let isBowedArc = false;
+    if (m >= 6 && coreChord > 1e-4) {
+      const q1 = Math.max(1, Math.floor(m * 0.25));
+      const q3 = Math.min(m - 1, Math.ceil(m * 0.75));
+      let sumL = 0;
+      let cntL = 0;
+      let sumM = 0;
+      let cntM = 0;
+      let sumR = 0;
+      let cntR = 0;
+      for (let i = 0; i < m; i++) {
+        const sd = nx * core[i][0] + ny * core[i][1] - d;
+        if (i < q1) {
+          sumL += sd;
+          cntL++;
+        } else if (i >= q3) {
+          sumR += sd;
+          cntR++;
+        } else {
+          sumM += sd;
+          cntM++;
+        }
+      }
+      if (cntL > 0 && cntM > 0 && cntR > 0) {
+        const meanL = sumL / cntL;
+        const meanM = sumM / cntM;
+        const meanR = sumR / cntR;
+        const endsAvg = 0.5 * (meanL + meanR);
+        const estSagitta = Math.abs(meanM - endsAvg);
+        // True circular arc: BOTH ends bend to the same side of the TLS line, opposite the middle,
+        // with measurable sagitta (> 0.22 mm) and genuine curvature (estSagitta / coreChord > 0.014)
+        if (
+          meanL * meanR > 0 &&
+          meanM * endsAvg < 0 &&
+          estSagitta > 0.22 &&
+          estSagitta / coreChord > 0.014
+        ) {
+          isBowedArc = true;
+        }
+      }
+    }
+
+    return {
+      line: { mx, my, tx, ty, nx, ny, d, angle, length: fullChord },
+      rms,
+      maxDev,
+      isBowedArc,
+    };
+  };
+
+  // Extract raw point chains between consecutive breakpoints
+  const segs: ChainSeg[] = [];
+  const bpCount = breakpoints.length;
+  for (let k = 0; k < bpCount; k++) {
+    const startIdx = breakpoints[k];
+    const endIdx = breakpoints[(k + 1) % bpCount];
+    const chain: Point2D[] = [];
+    for (let i = startIdx; ; i = (i + 1) % n) {
+      chain.push(src[i]);
+      if (i === endIdx) break;
+      if (chain.length > n + 1) break;
+    }
+    const chordLen = Math.hypot(
+      chain[chain.length - 1][0] - chain[0][0],
+      chain[chain.length - 1][1] - chain[0][1],
+    );
+    if (chordLen >= 6.5 && chain.length >= 3) {
+      const fit = fitTlsLine(chain);
+      if (!fit.isBowedArc && fit.rms <= 0.45 && fit.maxDev <= 1.05) {
+        segs.push({ kind: 'line', points: chain, line: fit.line });
+        continue;
+      }
+    }
+    segs.push({ kind: 'curve', points: chain });
+  }
+
+  const lineSegs = segs.filter((s) => s.kind === 'line' && s.line);
+  if (lineSegs.length === 0) {
+    return simplifyClosedPolygon(src, 0.16, 0.35);
+  }
+
+  // 2. Dominant tool orientation via length-weighted 4θ circular mean (0°/90°/180°/270° add in phase!)
+  let rx = 0;
+  let ry = 0;
+  let totalLineLen = 0;
+  for (const s of lineSegs) {
+    const l = s.line!;
+    rx += l.length * Math.cos(4 * l.angle);
+    ry += l.length * Math.sin(4 * l.angle);
+    totalLineLen += l.length;
+  }
+
+  const coherence = totalLineLen > 0 ? Math.hypot(rx, ry) / totalLineLen : 0;
+  let dominantBaseAngle: number | null = null;
+  const wrapAngle = (a: number): number => {
+    let out = a;
+    while (out <= -Math.PI) out += 2 * Math.PI;
+    while (out > Math.PI) out -= 2 * Math.PI;
+    return out;
+  };
+  const trySnapLineToDominant = (s: ChainSeg): void => {
+    if (dominantBaseAngle === null || s.kind !== 'line' || !s.line) return;
+    const l = s.line;
+    let bestTarget = l.angle;
+    let bestErrDeg = Infinity;
+    let snapped = false;
+    // Short machined ends (8–18 mm) can tilt 5–7° from just ±0.7 mm corner wobble, while
+    // maxDev <= 0.90 mm strictly prevents snapping any genuine taper or angled edge!
+    const orthoTolDeg = Math.min(8.5, Math.max(4.5, (Math.atan2(1.5, Math.max(6, l.length)) * 180) / Math.PI));
+    for (let m = 0; m < 8; m++) {
+      const cand = wrapAngle(dominantBaseAngle + (m * Math.PI) / 4);
+      const diffDeg = Math.abs((wrapAngle(l.angle - cand) * 180) / Math.PI);
+      const tol = m % 2 === 0 ? orthoTolDeg : 2.5;
+      if (diffDeg <= tol && diffDeg < bestErrDeg) {
+        bestErrDeg = diffDeg;
+        bestTarget = cand;
+        snapped = true;
+      }
+    }
+    if (snapped) {
+      const tx = Math.cos(bestTarget);
+      const ty = Math.sin(bestTarget);
+      const nx = -ty;
+      const ny = tx;
+      const d = nx * l.mx + ny * l.my;
+      let maxDev = 0;
+      for (let i = 0; i < s.points.length; i++) {
+        const e = Math.abs(nx * s.points[i][0] + ny * s.points[i][1] - d);
+        if (e > maxDev) maxDev = e;
+      }
+      if (maxDev <= 0.90) {
+        s.line = { ...l, tx, ty, nx, ny, d, angle: bestTarget };
+      }
+    }
+  };
+
+  if (totalLineLen >= 24 && coherence >= 0.45) {
+    let baseAngle = 0.25 * Math.atan2(ry, rx);
+    // If tool lies essentially straight with the mat axes (±1.8°), snap baseAngle cleanly to 0
+    const degToAxis = Math.abs((baseAngle * 180) / Math.PI);
+    if (degToAxis <= 1.8) baseAngle = 0;
+    else if (Math.abs(degToAxis - 90) <= 1.8) baseAngle = 0;
+    dominantBaseAngle = baseAngle;
+
+    // Snap individual lines to nearest 90° or 45° cardinal direction if points stay within tolerance
+    for (const s of lineSegs) {
+      trySnapLineToDominant(s);
+    }
+  }
+
+  // 3. Merge adjacent collinear lines AND heal mid-wall/tail noise blips sitting strictly on a straight line
+  let mergedSegs: ChainSeg[] = segs.slice();
+  const combineTwoLines = (a: ChainSeg, mid: ChainSeg | null, b: ChainSeg): ChainSeg => {
+    const comb = mid
+      ? a.points.concat(mid.points.slice(1), b.points.slice(1))
+      : a.points.concat(b.points.slice(1));
+    const fit = fitTlsLine(comb);
+    const dom = a.line!.length >= b.line!.length ? a.line! : b.line!;
+    const d = dom.nx * fit.line.mx + dom.ny * fit.line.my;
+    return {
+      kind: 'line',
+      points: comb,
+      line: { ...dom, mx: fit.line.mx, my: fit.line.my, d, length: fit.line.length },
+    };
+  };
+
+  let didMerge = true;
+  let mergeGuard = 0;
+  while (didMerge && mergedSegs.length >= 2 && mergeGuard++ < 48) {
+    didMerge = false;
+    // Pass A: merge immediately adjacent collinear line -> line (including wrap-around)
+    for (let i = 0; i < mergedSegs.length; i++) {
+      const nextIdx = (i + 1) % mergedSegs.length;
+      if (nextIdx === i) break;
+      const a = mergedSegs[i];
+      const b = mergedSegs[nextIdx];
+      if (a.kind === 'line' && b.kind === 'line' && a.line && b.line) {
+        const dot = a.line.tx * b.line.tx + a.line.ty * b.line.ty;
+        const perpGap = Math.abs(a.line.nx * b.line.mx + a.line.ny * b.line.my - a.line.d);
+        if (dot > 0.9985 && perpGap <= 0.85) {
+          const combined = combineTwoLines(a, null, b);
+          if (nextIdx > i) {
+            mergedSegs.splice(i, 2, combined);
+          } else {
+            mergedSegs[0] = combined;
+            mergedSegs.pop();
+          }
+          didMerge = true;
+          break;
+        }
+      }
+    }
+    if (didMerge) continue;
+
+    // Pass A2: coalesce adjacent curve -> curve micro-segments so Pass B/C/D & blur-corner snapping
+    // see the full unbroken transition between consecutive straight lines
+    for (let i = 0; i < mergedSegs.length; i++) {
+      const nextIdx = (i + 1) % mergedSegs.length;
+      if (nextIdx === i) break;
+      const a = mergedSegs[i];
+      const b = mergedSegs[nextIdx];
+      if (a.kind === 'curve' && b.kind === 'curve') {
+        const combined: ChainSeg = { kind: 'curve', points: a.points.concat(b.points.slice(1)) };
+        if (nextIdx > i) {
+          mergedSegs.splice(i, 2, combined);
+        } else {
+          mergedSegs[0] = combined;
+          mergedSegs.pop();
+        }
+        didMerge = true;
+        break;
+      }
+    }
+    if (didMerge) continue;
+
+    // Pass C: promote a coalesced curve run that is actually a straight wall (non-bowed, low RMS) into a CAD line
+    for (let i = 0; i < mergedSegs.length; i++) {
+      const s = mergedSegs[i];
+      if (s.kind !== 'curve' || s.points.length < 4) continue;
+      const chordLen = Math.hypot(
+        s.points[s.points.length - 1][0] - s.points[0][0],
+        s.points[s.points.length - 1][1] - s.points[0][1],
+      );
+      if (chordLen >= 9.0) {
+        const fit = fitTlsLine(s.points);
+        if (!fit.isBowedArc && fit.rms <= 0.45 && fit.maxDev <= 1.05) {
+          s.kind = 'line';
+          s.line = fit.line;
+          trySnapLineToDominant(s);
+          didMerge = true;
+          break;
+        }
+      }
+    }
+    if (didMerge) continue;
+
+    // Pass B: bridge line -> shallow mid-wall blip (strictly within 1.15 mm of line) -> collinear line
+    if (mergedSegs.length >= 3) {
+      for (let i = 0; i < mergedSegs.length; i++) {
+        const midIdx = (i + 1) % mergedSegs.length;
+        const bIdx = (i + 2) % mergedSegs.length;
+        const a = mergedSegs[i];
+        const mid = mergedSegs[midIdx];
+        const b = mergedSegs[bIdx];
+        if (
+          a.kind === 'line' &&
+          b.kind === 'line' &&
+          a.line &&
+          b.line &&
+          chainArcLen(mid.points) <= 24.0
+        ) {
+          const dot = a.line.tx * b.line.tx + a.line.ty * b.line.ty;
+          const perpGap = Math.abs(a.line.nx * b.line.mx + a.line.ny * b.line.my - a.line.d);
+          if (dot > 0.998 && perpGap <= 0.95) {
+            const candidate = combineTwoLines(a, mid, b);
+            const cl = candidate.line!;
+            let midMaxDev = 0;
+            for (const pt of mid.points) {
+              const e = Math.abs(cl.nx * pt[0] + cl.ny * pt[1] - cl.d);
+              if (e > midMaxDev) midMaxDev = e;
+            }
+            if (midMaxDev <= 1.15) {
+              const keep: ChainSeg[] = [];
+              for (let k = 0; k < mergedSegs.length; k++) {
+                if (k === i) keep.push(candidate);
+                else if (k === midIdx || k === bIdx) continue;
+                else keep.push(mergedSegs[k]);
+              }
+              mergedSegs = keep;
+              didMerge = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (didMerge) continue;
+
+    // Pass D: absorb a noisy collinear tail (every point within 1.05 mm of an adjacent long line >= 16 mm)
+    // Never fires on real fillets (R >= 2 mm curves > 2 mm away from tangent) or tapers (> 2 mm away).
+    for (let i = 0; i < mergedSegs.length; i++) {
+      const nextIdx = (i + 1) % mergedSegs.length;
+      if (nextIdx === i) break;
+      const a = mergedSegs[i];
+      const b = mergedSegs[nextIdx];
+      let lineSeg: ChainSeg | null = null;
+      let tailSeg: ChainSeg | null = null;
+      let tailFirst = false;
+      if (a.kind === 'line' && a.line && a.line.length >= 16 && b.kind === 'curve') {
+        lineSeg = a;
+        tailSeg = b;
+        tailFirst = false;
+      } else if (b.kind === 'line' && b.line && b.line.length >= 16 && a.kind === 'curve') {
+        lineSeg = b;
+        tailSeg = a;
+        tailFirst = true;
+      }
+      if (!lineSeg || !tailSeg || !lineSeg.line) continue;
+      const l = lineSeg.line;
+      let maxDev = 0;
+      for (const pt of tailSeg.points) {
+        const e = Math.abs(l.nx * pt[0] + l.ny * pt[1] - l.d);
+        if (e > maxDev) maxDev = e;
+      }
+      if (maxDev <= 1.05) {
+        const comb = tailFirst
+          ? tailSeg.points.concat(lineSeg.points.slice(1))
+          : lineSeg.points.concat(tailSeg.points.slice(1));
+        const fit = fitTlsLine(comb);
+        const d = l.nx * fit.line.mx + l.ny * fit.line.my;
+        const extended: ChainSeg = {
+          kind: 'line',
+          points: comb,
+          line: { ...l, mx: fit.line.mx, my: fit.line.my, d, length: fit.line.length },
+        };
+        if (nextIdx > i) {
+          mergedSegs.splice(i, 2, extended);
+        } else {
+          mergedSegs[0] = extended;
+          mergedSegs.pop();
+        }
+        didMerge = true;
+        break;
+      }
+    }
+  }
+
+  // 4. Reconstruct closed polygon with exact analytic line-line corner intersections
+  const projectPt = (pt: Point2D, l: FittedLine): Point2D => {
+    const dist = l.nx * pt[0] + l.ny * pt[1] - l.d;
+    return [pt[0] - dist * l.nx, pt[1] - dist * l.ny];
+  };
+
+  const intersectLines = (a: FittedLine, b: FittedLine): Point2D | null => {
+    const det = a.nx * b.ny - a.ny * b.nx;
+    if (Math.abs(det) < 0.22) return null; // Nearly parallel (< ~12.7°)
+    const x = (a.d * b.ny - a.ny * b.d) / det;
+    const y = (a.nx * b.d - a.d * b.nx) / det;
+    return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : null;
+  };
+
+  const simplifyOpenChain = (chain: Point2D[], eps: number): Point2D[] => {
+    if (chain.length <= 2) return chain;
+    const first = chain[0];
+    const last = chain[chain.length - 1];
+    let maxD = -1;
+    let split = 1;
+    for (let i = 1; i < chain.length - 1; i++) {
+      const d = distSqPointToSegment(chain[i], first, last);
+      if (d > maxD) {
+        maxD = d;
+        split = i;
+      }
+    }
+    if (maxD > eps * eps) {
+      const l = simplifyOpenChain(chain.slice(0, split + 1), eps);
+      const r = simplifyOpenChain(chain.slice(split), eps);
+      return l.slice(0, -1).concat(r);
+    }
+    return [first, last];
+  };
+
+  // Pre-check blur-rounded sharp corners between two intersecting lines:
+  // Measure `max_p min(dist(p, prevLine), dist(p, nextLine))`:
+  // - A blur-rounded sharp 90° corner (r_blur <= 3.0 mm) has maxMinDist <= 0.90 mm regardless of
+  //   how far along either wall the breakpoint fell.
+  // - A real ergonomic fillet (R >= 5 mm) has apex min-dist = R*(1 - cos(45°)) >= 1.46 mm > 1.15 mm,
+  //   so genuine wide fillets stay smoothly curved!
+  const m = mergedSegs.length;
+  const collapsedCorner = new Uint8Array(m);
+  const collapsedCornerPt: Array<Point2D | null> = new Array(m).fill(null);
+  for (let i = 0; i < m; i++) {
+    const curr = mergedSegs[i];
+    if (curr.kind !== 'curve' || chainArcLen(curr.points) > 12.0) continue;
+    const prev = mergedSegs[(i - 1 + m) % m];
+    const next = mergedSegs[(i + 1) % m];
+    if (prev.kind === 'line' && next.kind === 'line' && prev.line && next.line) {
+      const inter = intersectLines(prev.line, next.line);
+      if (inter) {
+        let maxMinLineDist = 0;
+        let maxCornerRadius = 0;
+        for (const pt of curr.points) {
+          const dPrev = Math.abs(prev.line.nx * pt[0] + prev.line.ny * pt[1] - prev.line.d);
+          const dNext = Math.abs(next.line.nx * pt[0] + next.line.ny * pt[1] - next.line.d);
+          const minLineD = Math.min(dPrev, dNext);
+          if (minLineD > maxMinLineDist) maxMinLineDist = minLineD;
+          const rCorner = Math.hypot(pt[0] - inter[0], pt[1] - inter[1]);
+          if (rCorner > maxCornerRadius) maxCornerRadius = rCorner;
+        }
+        if (maxMinLineDist <= 1.15 && maxCornerRadius <= 10.0) {
+          collapsedCorner[i] = 1;
+          collapsedCornerPt[i] = inter;
+        }
+      }
+    }
+  }
+
+  const out: Point2D[] = [];
+  const pushPt = (p: Point2D) => {
+    if (out.length > 0) {
+      const prev = out[out.length - 1];
+      if ((p[0] - prev[0]) ** 2 + (p[1] - prev[1]) ** 2 < 0.04) return; // < 0.2 mm dedup
+    }
+    out.push(p);
+  };
+
+  for (let i = 0; i < m; i++) {
+    const prevIdx = (i - 1 + m) % m;
+    const prev = mergedSegs[prevIdx];
+    const curr = mergedSegs[i];
+    const rawJunction = curr.points[0];
+
+    if (collapsedCorner[i] && collapsedCornerPt[i]) {
+      pushPt(collapsedCornerPt[i]!);
+      continue;
+    }
+
+    if (collapsedCorner[prevIdx]) {
+      // Junction already emitted as the crisp corner intersection of prev-prev and curr!
+      continue;
+    }
+
+    if (prev.kind === 'line' && curr.kind === 'line' && prev.line && curr.line) {
+      const inter = intersectLines(prev.line, curr.line);
+      if (inter && Math.hypot(inter[0] - rawJunction[0], inter[1] - rawJunction[1]) <= 2.5) {
+        pushPt(inter);
+      } else {
+        pushPt(projectPt(rawJunction, prev.line));
+        pushPt(projectPt(rawJunction, curr.line));
+      }
+    } else if (prev.kind === 'line' && curr.kind === 'curve' && prev.line) {
+      pushPt(projectPt(rawJunction, prev.line));
+      const simp = simplifyOpenChain(curr.points, 0.15);
+      for (let k = 1; k < simp.length - 1; k++) pushPt(simp[k]);
+    } else if (prev.kind === 'curve' && curr.kind === 'line' && curr.line) {
+      pushPt(projectPt(rawJunction, curr.line));
+    } else {
+      // curve -> curve
+      const simp = simplifyOpenChain(curr.points, 0.15);
+      for (let k = 0; k < simp.length - 1; k++) pushPt(simp[k]);
+    }
+  }
+
+  if (out.length >= 2) {
+    const first = out[0];
+    const last = out[out.length - 1];
+    if ((first[0] - last[0]) ** 2 + (first[1] - last[1]) ** 2 < 0.04) {
+      out.pop();
+    }
+  }
+
+  // 5. Defensive verification: must stay simple and preserve physical area within ±8%
+  if (out.length >= 3 && isPolygonSimple(out)) {
+    const outArea = Math.abs(signedPolygonArea(out));
+    if (outArea >= 16 && Math.abs(outArea - srcArea) / srcArea <= 0.08) {
+      return ensureCCW(out);
+    }
+  }
+
+  return simplifyClosedPolygon(src, 0.18, 0.35);
+}
+
+/**
  * 1D exact squared Euclidean distance transform (Felzenszwalb-Huttenlocher, O(n)).
  */
 function edt1d(
@@ -547,7 +1287,7 @@ export function exactEdt2D(
 /**
  * Scanline rasterizes a simple 2D polygon into a binary mask (inside = 1).
  */
-function rasterizePolygonIntoMask(
+export function rasterizePolygonIntoMask(
   poly: Point2D[],
   mask: Uint8Array,
   width: number,
@@ -960,7 +1700,8 @@ export function buildMergedPocketContours(
     for (const loop of rawLoops) {
       const area = signedPolygonArea(loop);
       if (area < 4.0) continue; // Ignore interior holes (negative area) and tiny noise
-      const simplified = simplifyClosedPolygon(loop, 0.22, 0.45);
+      const smoothed = smoothPolygonPreserveCorners(loop, 2, 26, 1.8);
+      const simplified = simplifyClosedPolygon(smoothed, 0.14, 0.35);
       if (simplified.length >= 3 && Math.abs(signedPolygonArea(simplified)) >= 4.0 && isPolygonSimple(simplified)) {
         outerLoops.push(simplified);
       }
