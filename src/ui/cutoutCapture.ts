@@ -1,6 +1,5 @@
 import {
   generateCalibrationMatPdf,
-  generateCalibrationMatSvg,
   getCalibrationMatSpec,
   openCalibrationMatPrintWindow,
 } from '../core/calibrationMat';
@@ -190,7 +189,7 @@ export class CutoutCaptureController {
   private manualHeightEdited = false;
   private applySingleParallax = true;
   private partName = '';
-  private scaleCheckOpen = false;
+  private traceTuningOpen = false;
 
   // Ruler Lock transient state
   private rulerStartMm: Point2D | null = null;
@@ -315,16 +314,6 @@ export class CutoutCaptureController {
       areaBadge.textContent = `Letter · ${capW}×${capH} mm`;
     }
 
-    const scaleInput = this.q<HTMLInputElement>('#capture-scale-check-input');
-    if (scaleInput && document.activeElement !== scaleInput) {
-      scaleInput.value = (this.callbacks.getMatScaleFactor() * 100).toFixed(1);
-    }
-    const scaleBadge = this.q<HTMLElement>('#capture-scale-factor-badge');
-    if (scaleBadge) {
-      const f = this.callbacks.getMatScaleFactor();
-      scaleBadge.textContent = Math.abs(f - 1) < 0.001 ? '100.0%' : `${(f * 100).toFixed(1)}%`;
-    }
-
     this.renderPartLibraryList();
   }
 
@@ -334,7 +323,6 @@ export class CutoutCaptureController {
     const spec = getCalibrationMatSpec(matSize);
     const capW = Math.round(spec.captureMaxX - spec.captureMinX);
     const capH = Math.round(spec.captureMaxY - spec.captureMinY);
-    const scaleFactor = this.callbacks.getMatScaleFactor();
 
     this.leftCard.innerHTML = `
       <div class="card-section">
@@ -349,95 +337,68 @@ export class CutoutCaptureController {
           <button id="btn-download-mat-pdf" type="button" class="btn-export full-w capture-mat-btn-main">
             ${ICONS.pdf}<span>Download 1:1 PDF</span>
           </button>
-          <div class="capture-mat-sub-row">
-            <button id="btn-print-mat" type="button" class="quiet-outline-btn capture-mat-btn-sub" title="Open print dialog at 1:1 scale">
-              ${ICONS.print}<span>Print</span>
-            </button>
-            <button id="btn-download-mat-svg" type="button" class="quiet-outline-btn capture-mat-btn-sub" title="Download vector SVG calibration mat">
-              <span>SVG</span>
-            </button>
-          </div>
-        </div>
-
-        <button id="btn-toggle-scale-check" type="button" class="sub-accordion-trigger ${this.scaleCheckOpen ? 'open' : ''}" aria-expanded="${this.scaleCheckOpen}" style="margin-top:8px;">
-          <span>Printer Scale Check</span>
-          <span class="sub-accordion-meta">
-            <span id="capture-scale-factor-badge">${(scaleFactor * 100).toFixed(1)}%</span>
-            <span class="accordion-chevron">${ICONS.chevronDown}</span>
-          </span>
-        </button>
-        <div id="capture-scale-check-body" class="sub-accordion-body" style="display:${this.scaleCheckOpen ? 'flex' : 'none'}">
-          <div class="row-between">
-            <label class="adv-row-sub" for="capture-scale-check-input">100 mm bar</label>
-            <div class="capture-inline-num">
-              <input
-                id="capture-scale-check-input"
-                type="number"
-                class="studio-num-input"
-                min="85"
-                max="115"
-                step="0.5"
-                value="${(scaleFactor * 100).toFixed(1)}"
-                aria-label="Measured printed length of the 100 mm verification bar in millimeters"
-              />
-              <span class="field-meta">mm</span>
-            </div>
-          </div>
-          <p class="muted-helper">Measure the printed 100 mm bar with a ruler to auto-correct printer scaling.</p>
+          <button id="btn-print-mat" type="button" class="quiet-outline-btn full-w" title="Open print dialog at 1:1 scale">
+            ${ICONS.print}<span>Print Mat</span>
+          </button>
         </div>
       </div>
 
       <div class="card-section" id="capture-trace-controls-card">
-        <div class="row-between">
-          <span class="field-label">Trace Tuning</span>
-          <span id="capture-mode-badge" class="capture-badge">No photo</span>
-        </div>
+        <button id="btn-toggle-trace-tuning" type="button" class="sub-accordion-trigger ${this.traceTuningOpen ? 'open' : ''}" aria-expanded="${this.traceTuningOpen}">
+          <span>Adjust Trace</span>
+          <span class="sub-accordion-meta">
+            <span id="capture-mode-badge" class="capture-badge">No photo</span>
+            <span class="accordion-chevron">${ICONS.chevronDown}</span>
+          </span>
+        </button>
 
-        <div class="capture-slider-group">
-          <div class="scoop-radius-head">
-            <label for="capture-sensitivity">Edge Sensitivity</label>
-            <span id="capture-sensitivity-val" class="scoop-radius-val">${Math.round(this.sensitivity * 100)}%</span>
+        <div id="capture-trace-tuning-body" class="sub-accordion-body" style="display:${this.traceTuningOpen ? 'flex' : 'none'}">
+          <div class="capture-slider-group">
+            <div class="scoop-radius-head">
+              <label for="capture-sensitivity">Edge Sensitivity</label>
+              <span id="capture-sensitivity-val" class="scoop-radius-val">${Math.round(this.sensitivity * 100)}%</span>
+            </div>
+            <input id="capture-sensitivity" type="range" class="scoop-radius-slider" min="0.15" max="0.90" step="0.05" value="${this.sensitivity}" aria-label="Edge detection sensitivity" />
           </div>
-          <input id="capture-sensitivity" type="range" class="scoop-radius-slider" min="0.15" max="0.90" step="0.05" value="${this.sensitivity}" aria-label="Edge detection sensitivity" />
-        </div>
 
-        <div class="capture-slider-group">
-          <div class="scoop-radius-head">
-            <label for="capture-shadow">Shadow Suppression</label>
-            <span id="capture-shadow-val" class="scoop-radius-val">${Math.round(this.shadowSuppression * 100)}%</span>
+          <div class="capture-slider-group">
+            <div class="scoop-radius-head">
+              <label for="capture-shadow">Shadow Suppression</label>
+              <span id="capture-shadow-val" class="scoop-radius-val">${Math.round(this.shadowSuppression * 100)}%</span>
+            </div>
+            <input id="capture-shadow" type="range" class="scoop-radius-slider" min="0.10" max="0.95" step="0.05" value="${this.shadowSuppression}" aria-label="Cast shadow suppression strength" />
           </div>
-          <input id="capture-shadow" type="range" class="scoop-radius-slider" min="0.10" max="0.95" step="0.05" value="${this.shadowSuppression}" aria-label="Cast shadow suppression strength" />
-        </div>
 
-        <div class="capture-tool-row" role="group" aria-label="Mask touch-up and ruler tools">
-          <button id="btn-tool-paint" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Paint to include missing tool areas">
-            ${ICONS.brush}<span>Paint</span>
-          </button>
-          <button id="btn-tool-erase" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Erase shadows or stray background pixels">
-            ${ICONS.eraser}<span>Erase</span>
-          </button>
-          <button id="btn-tool-ruler" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Drag across a known feature to calibrate scale">
-            ${ICONS.ruler}<span>Ruler</span>
-          </button>
-          <button id="btn-brush-undo" type="button" class="mini-icon-btn" title="Undo brush stroke" aria-label="Undo brush stroke" disabled>
-            ${ICONS.undo}
-          </button>
-        </div>
-
-        <div id="capture-brush-size-row" class="capture-slider-group" style="display:none">
-          <div class="scoop-radius-head">
-            <label for="capture-brush-size">Brush Radius</label>
-            <span id="capture-brush-size-val" class="scoop-radius-val">${this.brushRadiusMm.toFixed(1)} mm</span>
+          <div class="capture-tool-row" role="group" aria-label="Mask touch-up and ruler tools">
+            <button id="btn-tool-paint" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Paint to include missing tool areas">
+              ${ICONS.brush}<span>Paint</span>
+            </button>
+            <button id="btn-tool-erase" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Erase shadows or stray background pixels">
+              ${ICONS.eraser}<span>Erase</span>
+            </button>
+            <button id="btn-tool-ruler" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Drag across a known feature to calibrate scale">
+              ${ICONS.ruler}<span>Ruler</span>
+            </button>
+            <button id="btn-brush-undo" type="button" class="mini-icon-btn" title="Undo brush stroke" aria-label="Undo brush stroke" disabled>
+              ${ICONS.undo}
+            </button>
           </div>
-          <input id="capture-brush-size" type="range" class="scoop-radius-slider" min="1.5" max="14" step="0.5" value="${this.brushRadiusMm}" aria-label="Touch-up brush radius in millimeters" />
-        </div>
 
-        <div id="capture-ruler-panel" class="capture-ruler-panel" style="display:none">
-          <p class="muted-helper" id="capture-ruler-hint">Drag across two points on the tool, then enter the known physical length.</p>
-          <div class="capture-ruler-controls">
-            <input id="capture-ruler-input" type="number" class="studio-num-input" min="5" max="600" step="0.5" placeholder="Span (mm)" aria-label="Known physical span length in millimeters" />
-            <button id="btn-ruler-apply" type="button" class="quiet-outline-btn mini-apply-btn">Lock</button>
-            <button id="btn-ruler-reset" type="button" class="mini-icon-btn" title="Reset ruler lock" aria-label="Reset ruler lock">×</button>
+          <div id="capture-brush-size-row" class="capture-slider-group" style="display:none">
+            <div class="scoop-radius-head">
+              <label for="capture-brush-size">Brush Radius</label>
+              <span id="capture-brush-size-val" class="scoop-radius-val">${this.brushRadiusMm.toFixed(1)} mm</span>
+            </div>
+            <input id="capture-brush-size" type="range" class="scoop-radius-slider" min="1.5" max="14" step="0.5" value="${this.brushRadiusMm}" aria-label="Touch-up brush radius in millimeters" />
+          </div>
+
+          <div id="capture-ruler-panel" class="capture-ruler-panel" style="display:none">
+            <p class="muted-helper" id="capture-ruler-hint">Drag across two points on the tool, then enter the known physical length.</p>
+            <div class="capture-ruler-controls">
+              <input id="capture-ruler-input" type="number" class="studio-num-input" min="5" max="600" step="0.5" placeholder="Span (mm)" aria-label="Known physical span length in millimeters" />
+              <button id="btn-ruler-apply" type="button" class="quiet-outline-btn mini-apply-btn">Lock</button>
+              <button id="btn-ruler-reset" type="button" class="mini-icon-btn" title="Reset ruler lock" aria-label="Reset ruler lock">×</button>
+            </div>
           </div>
         </div>
       </div>
@@ -573,36 +534,14 @@ export class CutoutCaptureController {
       }
     });
 
-    // Download SVG
-    this.q('#btn-download-mat-svg')?.addEventListener('click', () => {
-      const matSize = this.callbacks.getMatSize();
-      const svg = generateCalibrationMatSvg(matSize);
-      const filename = `gridfinity_calibration_mat_${matSize}.svg`;
-      triggerBlobDownload(svg, filename, 'image/svg+xml');
-      this.callbacks.onNotice(`Downloaded ${filename}`);
-    });
-
-    // Scale check accordion
-    const scaleBtn = this.q<HTMLButtonElement>('#btn-toggle-scale-check');
-    const scaleBody = this.q<HTMLElement>('#capture-scale-check-body');
-    scaleBtn?.addEventListener('click', () => {
-      this.scaleCheckOpen = !this.scaleCheckOpen;
-      scaleBtn.classList.toggle('open', this.scaleCheckOpen);
-      scaleBtn.setAttribute('aria-expanded', String(this.scaleCheckOpen));
-      if (scaleBody) scaleBody.style.display = this.scaleCheckOpen ? 'flex' : 'none';
-    });
-
-    const scaleInput = this.q<HTMLInputElement>('#capture-scale-check-input');
-    scaleInput?.addEventListener('change', () => {
-      const val = Number(scaleInput.value);
-      if (!Number.isFinite(val) || val < 85 || val > 115) {
-        scaleInput.value = (this.callbacks.getMatScaleFactor() * 100).toFixed(1);
-        return;
-      }
-      const factor = Math.round((val / 100) * 1000) / 1000;
-      this.callbacks.onSetMatScaleFactor(factor);
-      this.syncExternalState();
-      this.reextractPolygonFromMask();
+    // Adjust Trace accordion
+    const tuningBtn = this.q<HTMLButtonElement>('#btn-toggle-trace-tuning');
+    const tuningBody = this.q<HTMLElement>('#capture-trace-tuning-body');
+    tuningBtn?.addEventListener('click', () => {
+      this.traceTuningOpen = !this.traceTuningOpen;
+      tuningBtn.classList.toggle('open', this.traceTuningOpen);
+      tuningBtn.setAttribute('aria-expanded', String(this.traceTuningOpen));
+      if (tuningBody) tuningBody.style.display = this.traceTuningOpen ? 'flex' : 'none';
     });
 
     // Photo & SVG inputs

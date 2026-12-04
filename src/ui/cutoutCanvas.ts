@@ -25,6 +25,7 @@ export interface CutoutCanvasCallbacks {
   onAutoFitRect(): void;
   onAutoFitPolyomino(): void;
   onAutoSizeHeight(): void;
+  onSwitchTo3d(): void;
   onNotice(msg: string): void;
 }
 
@@ -119,6 +120,10 @@ export class CutoutArrangeCanvas {
               <span>Auto U</span>
             </button>
           </div>
+          <div class="pill-segmented cutout-view-seg" role="group" aria-label="Cutout workspace view">
+            <button type="button" class="active" aria-pressed="true">2D</button>
+            <button id="btn-canvas-view-3d" type="button" aria-pressed="false" title="Switch to 3D Mesh Preview">3D</button>
+          </div>
         </div>
         <div class="arrange-canvas-wrap" id="arrange-canvas-wrap">
           <canvas id="arrange-2d-canvas" aria-label="2D Gridfinity bin cutout nesting board"></canvas>
@@ -203,6 +208,9 @@ export class CutoutArrangeCanvas {
     });
     this.container.querySelector('#btn-canvas-autosize-u')?.addEventListener('click', () => {
       this.callbacks.onAutoSizeHeight();
+    });
+    this.container.querySelector('#btn-canvas-view-3d')?.addEventListener('click', () => {
+      this.callbacks.onSwitchTo3d();
     });
 
     const wrap = this.container.querySelector<HTMLElement>('#arrange-canvas-wrap')!;

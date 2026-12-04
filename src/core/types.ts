@@ -2,7 +2,7 @@ export type AppMode = 'single' | 'cutout' | 'multi';
 
 export type WorkflowStep = 'plan' | 'configure' | 'export';
 
-export type CutoutWorkflowStep = 'capture' | 'arrange' | 'preview';
+export type CutoutWorkflowStep = 'capture' | 'arrange';
 
 export type CalibrationMatSize = 'letter';
 

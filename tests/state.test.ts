@@ -301,6 +301,7 @@ describe('Project State Sanitizer', () => {
 
     expect(clean.mode).toBe('cutout');
     expect(clean.cutoutStep).toBe('capture');
+    expect(sanitizeProjectState({ cutoutStep: 'preview' }).cutoutStep).toBe('arrange');
     expect(clean.calibrationMatSize).toBe('letter');
     expect(clean.matScaleFactor).toBe(1.15);
     expect(clean.showGhostParts).toBe(false);

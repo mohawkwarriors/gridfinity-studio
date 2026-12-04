@@ -17,7 +17,6 @@ import {
   BASEPLATE_PREVIEW_COLOR,
   BED_PRESETS,
   BED_PRESET_LIST,
-  FILAMENT_COLORS,
   GF,
   MAX_DRAWER_LAYERS,
   SPACER_PREVIEW_COLOR,
@@ -218,6 +217,7 @@ class GridfinityStudioApp {
   private cutoutCanvas: CutoutArrangeCanvas;
   private selectedCutoutPocketId: string | null = null;
   private cutoutNotchStampMode = false;
+  private cutoutViewMode: '2d' | '3d' = '2d';
   private cutoutDefaultNotchRadiusMm = 10;
   private lastModeAndStep = '';
 
@@ -277,6 +277,7 @@ class GridfinityStudioApp {
       onAutoFitRect: () => this.autoFitCutoutBin(false),
       onAutoFitPolyomino: () => this.autoFitCutoutBin(true),
       onAutoSizeHeight: () => this.autoSizeCutoutBinHeight(),
+      onSwitchTo3d: () => this.setCutoutViewMode('3d'),
       onNotice: (msg) => this.showToast(msg),
     });
 
@@ -770,6 +771,10 @@ class GridfinityStudioApp {
 
         <main class="canvas-stage" id="canvas-stage" aria-label="3D Gridfinity Viewport">
           <canvas id="viewport-canvas"></canvas>
+          <div class="pill-segmented cutout-stage-view-pill" id="cutout-view-pill" role="group" aria-label="Cutout workspace view" style="display:none">
+            <button id="btn-stage-view-2d" type="button" aria-pressed="false" title="Back to 2D Arrange Board">2D</button>
+            <button type="button" class="active" aria-pressed="true">3D</button>
+          </div>
           <div class="camera-preset-pill" role="group" aria-label="3D camera views">
             <button id="cam-preset-iso" type="button" title="Isometric 3D view" aria-label="Iso (Isometric 3D view)">${ICONS.iso}<span>Iso</span></button>
             <button id="cam-preset-top" type="button" title="Top-down view" aria-label="Top view">${ICONS.top}<span>Top</span></button>
@@ -822,6 +827,7 @@ class GridfinityStudioApp {
       this.renderUI(false);
     });
 
+    this.root.querySelector('#btn-stage-view-2d')?.addEventListener('click', () => this.setCutoutViewMode('2d'));
     this.root.querySelector('#cam-preset-iso')?.addEventListener('click', () => this.viewport?.setCameraPreset('iso'));
     this.root.querySelector('#cam-preset-top')?.addEventListener('click', () => this.viewport?.setCameraPreset('top'));
     this.root.querySelector('#cam-preset-front')?.addEventListener('click', () => this.viewport?.setCameraPreset('front'));
@@ -941,7 +947,7 @@ class GridfinityStudioApp {
       // Do not fire canvas/tray hotkeys while a menu/popover is open or outside editing steps
       if (this.exportMenuOpen || this.settingsMenuOpen || this.shortcutsOpen || this.autofillMenuOpen) return;
       if (this.state.mode === 'multi' && (this.state.workflowStep === 'plan' || this.state.workflowStep === 'export')) return;
-      if (this.state.mode === 'cutout' && this.state.cutoutStep !== 'arrange') return;
+      if (this.state.mode === 'cutout' && (this.state.cutoutStep !== 'arrange' || this.cutoutViewMode !== '2d')) return;
 
       const lower = e.key.toLowerCase();
       if (this.state.mode === 'cutout') {
@@ -1015,8 +1021,18 @@ class GridfinityStudioApp {
     if (this.state.cutoutStep === step) return;
     this.state.cutoutStep = step;
     this.cutoutNotchStampMode = false;
+    if (step === 'capture') {
+      this.cutoutViewMode = '2d';
+    }
     this.saveState();
-    this.renderUI(step === 'preview');
+    this.renderUI(step === 'arrange' && this.cutoutViewMode === '3d');
+  }
+
+  private setCutoutViewMode(mode: '2d' | '3d'): void {
+    if (this.cutoutViewMode === mode) return;
+    this.cutoutViewMode = mode;
+    this.cutoutNotchStampMode = false;
+    this.renderUI(mode === '3d');
   }
 
   private setWorkflowStep(step: WorkflowStep): void {
@@ -1228,8 +1244,13 @@ class GridfinityStudioApp {
 
     // Coordinate 3D canvas stage vs 2D Cutout workspace stage BEFORE measuring viewport
     const showCaptureStage = isCutout && this.state.cutoutStep === 'capture';
-    const showArrangeStage = isCutout && this.state.cutoutStep === 'arrange';
+    const showArrangeStage = isCutout && this.state.cutoutStep === 'arrange' && this.cutoutViewMode === '2d';
     const show3dStage = !showCaptureStage && !showArrangeStage;
+
+    const cutoutViewPill = this.root.querySelector<HTMLElement>('#cutout-view-pill');
+    if (cutoutViewPill) {
+      cutoutViewPill.style.display = isCutout && show3dStage ? 'inline-flex' : 'none';
+    }
 
     const leftCard = this.root.querySelector<HTMLElement>('#left-inspector')!;
     const rightShell = this.root.querySelector<HTMLElement>('#right-planner-shell')!;
@@ -1311,8 +1332,7 @@ class GridfinityStudioApp {
       const pocketCount = this.state.cutoutBin.cutouts?.length ?? 0;
       const steps: Array<{ id: CutoutWorkflowStep; num: string; title: string; meta: string }> = [
         { id: 'capture', num: '1', title: 'Capture', meta: `${this.state.partLibrary.length}` },
-        { id: 'arrange', num: '2', title: 'Arrange', meta: `${pocketCount}` },
-        { id: 'preview', num: '3', title: '3D & Export', meta: describeBinShape(this.state.cutoutBin) },
+        { id: 'arrange', num: '2', title: 'Arrange & Export', meta: `${pocketCount}` },
       ];
 
       bar.innerHTML = `
@@ -1741,11 +1761,7 @@ class GridfinityStudioApp {
       if (this.state.cutoutStep === 'capture') {
         return;
       }
-      if (this.state.cutoutStep === 'arrange') {
-        this.renderCutoutArrangeLeftCard(card);
-        return;
-      }
-      this.renderCutoutPreviewLeftCard(card);
+      this.renderCutoutArrangeLeftCard(card);
       return;
     }
     if (this.state.mode === 'single' || this.state.workflowStep === 'configure') {
@@ -3264,11 +3280,7 @@ class GridfinityStudioApp {
       if (this.state.cutoutStep === 'capture') {
         return;
       }
-      if (this.state.cutoutStep === 'arrange') {
-        this.renderCutoutArrangeRightCard(card);
-      } else {
-        this.renderCutoutPreviewRightCard(card);
-      }
+      this.renderCutoutArrangeRightCard(card);
       return;
     }
 
@@ -4141,7 +4153,7 @@ class GridfinityStudioApp {
 
   private renderViewport(refitCamera: boolean, pack: ProjectPackResult): void {
     if (!this.viewport) return;
-    if (this.state.mode === 'cutout' && this.state.cutoutStep !== 'preview') return;
+    if (this.state.mode === 'cutout' && !(this.state.cutoutStep === 'arrange' && this.cutoutViewMode === '3d')) return;
 
     const activePreview: 'selected' | 'drawer' | 'plates' =
       this.state.mode === 'single' || this.state.mode === 'cutout'
@@ -5025,7 +5037,7 @@ class GridfinityStudioApp {
     bin.customU = targetU;
     this.packCacheKey = '';
     this.saveState();
-    this.renderUI(this.state.cutoutStep === 'preview');
+    this.renderUI(this.cutoutViewMode === '3d');
     this.showToast(`Set bin height to ${targetU}U (${computeBinHeights(bin).totalHeight.toFixed(1)} mm)`);
   }
 
@@ -5047,6 +5059,7 @@ class GridfinityStudioApp {
     this.selectedCutoutPocketId = this.state.cutoutBin.cutouts?.[0]?.id ?? null;
     this.state.mode = 'cutout';
     this.state.cutoutStep = 'arrange';
+    this.cutoutViewMode = '2d';
     this.saveState();
     this.renderUI(false);
   }
@@ -5235,15 +5248,17 @@ class GridfinityStudioApp {
             <span id="cutout-pos-meta" class="field-meta">${pocket.x.toFixed(1)}, ${pocket.y.toFixed(1)} mm · ${Math.round(pocket.rotationDeg)}°</span>
           </div>
 
-          <div class="capture-slider-group">
-            <div class="scoop-radius-head">
-              <label for="cutout-clearance-slider">XY Clearance</label>
-              <span id="cutout-clearance-val" class="scoop-radius-val">${pocket.clearanceMm.toFixed(2)} mm</span>
-            </div>
-            <input id="cutout-clearance-slider" type="range" class="scoop-radius-slider" min="0.2" max="2.5" step="0.1" value="${pocket.clearanceMm}" aria-label="XY pocket clearance in millimeters" />
+          <div class="row-between" style="margin-top:8px;">
+            <span class="adv-row-sub">Fit</span>
+            <span id="cutout-clearance-val" class="field-meta">+${pocket.clearanceMm.toFixed(1)} mm</span>
+          </div>
+          <div class="pill-segmented cutout-fit-seg" role="group" aria-label="Pocket fit clearance" style="margin-top:5px;">
+            <button type="button" data-fit-mm="0.4" class="${pocket.clearanceMm <= 0.6 ? 'active' : ''}">Snug</button>
+            <button type="button" data-fit-mm="0.8" class="${pocket.clearanceMm > 0.6 && pocket.clearanceMm < 1.05 ? 'active' : ''}">Standard</button>
+            <button type="button" data-fit-mm="1.2" class="${pocket.clearanceMm >= 1.05 ? 'active' : ''}">Loose</button>
           </div>
 
-          <div class="capture-slider-group">
+          <div class="capture-slider-group" style="margin-top:10px;">
             <div class="scoop-radius-head">
               <label for="cutout-depth-slider">Pocket Depth</label>
               <span id="cutout-depth-val" class="scoop-radius-val">${pocket.depthMm.toFixed(1)} mm</span>
@@ -5256,31 +5271,7 @@ class GridfinityStudioApp {
             }
           </div>
 
-          <div class="capture-slider-group">
-            <div class="scoop-radius-head">
-              <label for="cutout-chamfer-slider">45° Lead-In Chamfer</label>
-              <span id="cutout-chamfer-val" class="scoop-radius-val">${pocket.chamferMm.toFixed(1)} mm</span>
-            </div>
-            <input id="cutout-chamfer-slider" type="range" class="scoop-radius-slider" min="0" max="2.0" step="0.2" value="${pocket.chamferMm}" aria-label="Top 45 degree lead-in chamfer in millimeters" />
-          </div>
-
-          <div class="capture-slider-group">
-            <div class="scoop-radius-head">
-              <label for="cutout-rot-slider">Rotation</label>
-              <span id="cutout-rot-val" class="scoop-radius-val">${Math.round(pocket.rotationDeg)}°</span>
-            </div>
-            <input id="cutout-rot-slider" type="range" class="scoop-radius-slider" min="0" max="355" step="5" value="${Math.round(pocket.rotationDeg)}" aria-label="Cutout rotation angle in degrees" />
-          </div>
-
-          <div class="capture-slider-group">
-            <div class="scoop-radius-head">
-              <label for="cutout-notch-rad-slider">Finger Notch Radius</label>
-              <span id="cutout-notch-rad-val" class="scoop-radius-val">${this.cutoutDefaultNotchRadiusMm} mm</span>
-            </div>
-            <input id="cutout-notch-rad-slider" type="range" class="scoop-radius-slider" min="6" max="16" step="1" value="${this.cutoutDefaultNotchRadiusMm}" aria-label="Finger notch radius in millimeters" />
-          </div>
-
-          <button id="btn-left-notch-mode" type="button" class="quiet-outline-btn full-w ${this.cutoutNotchStampMode ? 'active' : ''}" aria-pressed="${this.cutoutNotchStampMode}" style="margin-top:8px;">
+          <button id="btn-left-notch-mode" type="button" class="quiet-outline-btn full-w ${this.cutoutNotchStampMode ? 'active' : ''}" aria-pressed="${this.cutoutNotchStampMode}" style="margin-top:10px;">
             ${ICONS.notch}<span>${this.cutoutNotchStampMode ? 'Done Stamping Notches' : 'Stamp Finger Notches'}</span>
           </button>
 
@@ -5299,7 +5290,7 @@ class GridfinityStudioApp {
           : `
         <div class="card-section">
           <span class="field-label">No Cutout Selected</span>
-          <p class="muted-helper" style="margin-top:6px;">Select a traced part on the 2D board or add one from your Saved Parts list to adjust clearance, depth, chamfer, and finger notches.</p>
+          <p class="muted-helper" style="margin-top:6px;">Select a traced part on the 2D board or add one from your Saved Parts list.</p>
         </div>
       `
       }
@@ -5329,74 +5320,61 @@ class GridfinityStudioApp {
     });
 
     if (pocket) {
-      const bindPocketSlider = (
-        id: string,
-        valId: string,
-        undoLabel: string,
-        format: (v: number) => string,
-        apply: (p: CutoutPocket, v: number) => void,
-      ) => {
-        const slider = card.querySelector<HTMLInputElement>(`#${id}`);
-        const valEl = card.querySelector<HTMLElement>(`#${valId}`);
-        if (!slider) return;
+      card.querySelectorAll<HTMLButtonElement>('[data-fit-mm]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextMm = Number(btn.dataset.fitMm);
+          if (!Number.isFinite(nextMm) || Math.abs(pocket.clearanceMm - nextMm) < 0.01) return;
+          this.recordUndo('Change pocket fit');
+          pocket.clearanceMm = nextMm;
+          this.packCacheKey = '';
+          this.saveState();
+          this.renderUI(false);
+        });
+      });
+
+      const depthSlider = card.querySelector<HTMLInputElement>('#cutout-depth-slider');
+      const depthVal = card.querySelector<HTMLElement>('#cutout-depth-val');
+      if (depthSlider) {
         let recorded = false;
-        slider.addEventListener('input', () => {
-          const v = Number(slider.value);
+        depthSlider.addEventListener('input', () => {
+          const v = Number(depthSlider.value);
           if (!Number.isFinite(v)) return;
           if (!recorded) {
-            this.recordUndo(undoLabel, `${id}:${pocket.id}`);
+            this.recordUndo('Adjust pocket depth', `cutout-depth-slider:${pocket.id}`);
             recorded = true;
           }
-          apply(pocket, v);
-          if (valEl) valEl.textContent = format(v);
-          this.cutoutCanvas.update(
-            this.state.cutoutBin,
-            this.selectedCutoutPocketId,
-            this.cutoutNotchStampMode,
-            this.cutoutDefaultNotchRadiusMm,
-          );
-          if (id === 'cutout-rot-slider') this.syncCutoutPocketLiveReadouts(pocket);
+          pocket.depthMm = Math.round(v * 10) / 10;
+          if (depthVal) depthVal.textContent = `${pocket.depthMm.toFixed(1)} mm`;
+          if (this.cutoutViewMode === '2d') {
+            this.cutoutCanvas.update(
+              this.state.cutoutBin,
+              this.selectedCutoutPocketId,
+              this.cutoutNotchStampMode,
+              this.cutoutDefaultNotchRadiusMm,
+            );
+          }
         });
-        slider.addEventListener('change', () => {
+        depthSlider.addEventListener('change', () => {
           recorded = false;
           this.packCacheKey = '';
           this.saveState();
           this.syncTopbarHistoryButtons();
-          // Update right-card pocket summary & diagnostics cleanly without replacing the focused left-card slider DOM
-          const rightCard = this.root.querySelector<HTMLElement>('#right-planner');
-          if (rightCard) {
-            this.renderCutoutArrangeRightCard(rightCard);
+          if (this.cutoutViewMode === '3d') {
+            this.renderUI(false);
+          } else {
+            const rightCard = this.root.querySelector<HTMLElement>('#right-planner');
+            if (rightCard) this.renderCutoutArrangeRightCard(rightCard);
           }
         });
-      };
-
-      bindPocketSlider('cutout-clearance-slider', 'cutout-clearance-val', 'Adjust clearance', (v) => `${v.toFixed(2)} mm`, (p, v) => {
-        p.clearanceMm = Math.round(v * 100) / 100;
-      });
-      bindPocketSlider('cutout-depth-slider', 'cutout-depth-val', 'Adjust pocket depth', (v) => `${v.toFixed(1)} mm`, (p, v) => {
-        p.depthMm = Math.round(v * 10) / 10;
-      });
-      bindPocketSlider('cutout-chamfer-slider', 'cutout-chamfer-val', 'Adjust chamfer', (v) => `${v.toFixed(1)} mm`, (p, v) => {
-        p.chamferMm = Math.round(v * 10) / 10;
-      });
-      bindPocketSlider('cutout-rot-slider', 'cutout-rot-val', 'Rotate cutout', (v) => `${Math.round(v)}°`, (p, v) => {
-        p.rotationDeg = ((Math.round(v) % 360) + 360) % 360;
-      });
-
-      const notchRadSlider = card.querySelector<HTMLInputElement>('#cutout-notch-rad-slider');
-      const notchRadVal = card.querySelector<HTMLElement>('#cutout-notch-rad-val');
-      notchRadSlider?.addEventListener('input', () => {
-        this.cutoutDefaultNotchRadiusMm = Number(notchRadSlider.value) || 10;
-        if (notchRadVal) notchRadVal.textContent = `${this.cutoutDefaultNotchRadiusMm} mm`;
-        this.cutoutCanvas.update(
-          this.state.cutoutBin,
-          this.selectedCutoutPocketId,
-          this.cutoutNotchStampMode,
-          this.cutoutDefaultNotchRadiusMm,
-        );
-      });
+      }
 
       card.querySelector('#btn-left-notch-mode')?.addEventListener('click', () => {
+        if (this.cutoutViewMode === '3d') {
+          this.cutoutViewMode = '2d';
+          this.cutoutNotchStampMode = true;
+          this.renderUI(false);
+          return;
+        }
         this.cutoutNotchStampMode = !this.cutoutNotchStampMode;
         this.cutoutCanvas.update(
           this.state.cutoutBin,
@@ -5426,6 +5404,11 @@ class GridfinityStudioApp {
     const deckPoly = computeBinDeckBoundary2D(bin);
     const issues = pockets.length > 0 ? analyzeCutoutFit(bin, deckPoly) : [];
     const errCount = issues.filter((i) => i.severity === 'error').length;
+
+    const is3d = this.cutoutViewMode === '3d';
+    const isEditingDrawer = Boolean(
+      this.state.editingDrawerBinId && this.state.bins.some((b) => b.id === this.state.editingDrawerBinId),
+    );
 
     card.innerHTML = `
       <div class="card-section">
@@ -5472,13 +5455,57 @@ class GridfinityStudioApp {
         }
 
         <div class="step-cta-stack" style="margin-top:10px;">
-          <button id="btn-cutout-to-preview" type="button" class="btn-step-next" ${pockets.length === 0 ? 'disabled' : ''}>
-            <span>Preview in 3D &amp; Export</span>
-            ${ICONS.arrowRight}
+          <button id="btn-cutout-toggle-view" type="button" class="quiet-outline-btn full-w" ${pockets.length === 0 && !is3d ? 'disabled' : ''}>
+            ${is3d ? `${ICONS.arrowLeft}<span>Back to 2D Board</span>` : `${ICONS.iso}<span>Preview in 3D</span>`}
           </button>
           <button id="btn-cutout-back-capture" type="button" class="quiet-outline-btn full-w">
-            ${ICONS.arrowLeft}<span>Capture Another Part</span>
+            ${ICONS.camera}<span>Capture Another Part</span>
           </button>
+        </div>
+
+        ${
+          is3d
+            ? `
+          <div class="adv-row" style="margin-top:9px;">
+            <span class="adv-row-label">${ICONS.ghost} Ghost Tool Preview</span>
+            <label class="switch">
+              <input id="toggle-ghost-parts" type="checkbox" aria-label="Toggle translucent ghost tool preview" ${this.state.showGhostParts ? 'checked' : ''} />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        `
+            : ''
+        }
+      </div>
+
+      <div class="card-section">
+        <span class="field-label">Export &amp; Print</span>
+        <div class="step-cta-stack" style="margin-top:8px;">
+          <button id="btn-cutout-export-3mf" type="button" class="btn-export full-w" ${pockets.length === 0 ? 'disabled' : ''}>
+            ${ICONS.download}<span>Download Bambu Studio (.3mf)</span>
+          </button>
+          <button id="btn-cutout-export-stl" type="button" class="quiet-outline-btn full-w" ${pockets.length === 0 ? 'disabled' : ''}>
+            ${ICONS.download}<span>Download Standard Mesh (.stl)</span>
+          </button>
+          <button
+            id="btn-cutout-export-testfit"
+            type="button"
+            class="quiet-outline-btn full-w"
+            ${pockets.length === 0 ? 'disabled' : ''}
+            title="Export a fast 2 mm outline ring (~5 min print) to verify physical tool fit before printing the full bin"
+          >
+            ${ICONS.ruler}<span>Export 2 mm Test-Fit Ring (.3mf)</span>
+          </button>
+          <button id="btn-cutout-send-drawer" type="button" class="btn-step-next" ${pockets.length === 0 ? 'disabled' : ''}>
+            ${ICONS.grid}
+            <span>${isEditingDrawer ? 'Update Drawer Bin' : 'Add to Multi-Bin Drawer'}</span>
+            ${ICONS.arrowRight}
+          </button>
+          ${
+            isEditingDrawer
+              ? `<button id="btn-cutout-save-new-drawer" type="button" class="quiet-outline-btn full-w">${ICONS.plus}<span>Save as New Drawer Bin</span></button>`
+              : ''
+          }
         </div>
       </div>
 
@@ -5527,8 +5554,20 @@ class GridfinityStudioApp {
         if (btn.dataset.removePocket) this.deleteCutoutPocket(btn.dataset.removePocket);
       });
     });
-    card.querySelector('#btn-cutout-to-preview')?.addEventListener('click', () => this.setCutoutStep('preview'));
+    card.querySelector('#btn-cutout-toggle-view')?.addEventListener('click', () => {
+      this.setCutoutViewMode(is3d ? '2d' : '3d');
+    });
     card.querySelector('#btn-cutout-back-capture')?.addEventListener('click', () => this.setCutoutStep('capture'));
+    card.querySelector<HTMLInputElement>('#toggle-ghost-parts')?.addEventListener('change', (e) => {
+      this.state.showGhostParts = (e.target as HTMLInputElement).checked;
+      this.saveState();
+      this.renderUI(false);
+    });
+    card.querySelector('#btn-cutout-export-3mf')?.addEventListener('click', () => this.exportSingleBin3mf(bin));
+    card.querySelector('#btn-cutout-export-stl')?.addEventListener('click', () => this.exportSingleBin(bin));
+    card.querySelector('#btn-cutout-export-testfit')?.addEventListener('click', () => this.exportCutoutTestFitRing(bin));
+    card.querySelector('#btn-cutout-send-drawer')?.addEventListener('click', () => this.sendCutoutBinToDrawer(false));
+    card.querySelector('#btn-cutout-save-new-drawer')?.addEventListener('click', () => this.sendCutoutBinToDrawer(true));
 
     card.querySelectorAll<HTMLButtonElement>('[data-add-lib-part]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -5558,216 +5597,6 @@ class GridfinityStudioApp {
         onNotice: (msg) => this.showToast(msg),
       });
     }
-
-    card.scrollTop = prevScroll;
-  }
-
-  private renderCutoutPreviewLeftCard(card: HTMLElement): void {
-    const prevScroll = card.scrollTop;
-    const bin = this.state.cutoutBin;
-    const pockets = bin.cutouts ?? [];
-    const { outerX, outerY } = computeOuterFootprint(bin.gridX, bin.gridY);
-    const heights = computeBinHeights(bin);
-    const activeU = resolveBinHeightU(bin);
-    const { metrics } = this.getBinGeometry(bin);
-    const deckPoly = computeBinDeckBoundary2D(bin);
-    const issues = pockets.length > 0 ? analyzeCutoutFit(bin, deckPoly) : [];
-
-    // Check if any tool sticks out above the stackable rim
-    let maxProtrusionMm = 0;
-    for (const p of pockets) {
-      const clampedDepth = Math.min(p.depthMm, Math.max(2, heights.bodyHeight - GF.FLOOR_Z - 0.8));
-      const toolTopZ = heights.bodyHeight - clampedDepth + p.partHeightMm;
-      const prot = toolTopZ - heights.bodyHeight;
-      if (prot > maxProtrusionMm) maxProtrusionMm = prot;
-    }
-
-    card.innerHTML = `
-      <div class="card-section">
-        <div class="row-between">
-          <div>
-            <span class="field-label">${escapeHtml(bin.name || 'Custom Cutout Bin')}</span>
-            <span class="field-meta" style="margin-left:5px;">${escapeHtml(describeBinShape(bin))}</span>
-          </div>
-          <span class="field-meta">~${Math.round(metrics.estimatedGrams)}g</span>
-        </div>
-        <div class="drawer-fit-bar" style="margin-top:8px;">
-          <div class="drawer-fit-main">
-            <span>${outerX.toFixed(1)} × ${outerY.toFixed(1)} × ${heights.totalHeight.toFixed(1)} mm</span>
-            <span>${activeU}U</span>
-          </div>
-          <div class="drawer-fit-sub">
-            <span>${pockets.length} custom pocket${pockets.length === 1 ? '' : 's'} · Watertight solid deck</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="card-section">
-        <div class="adv-row">
-          <span class="adv-row-label">${ICONS.ghost} Ghost Tool Preview</span>
-          <label class="switch">
-            <input id="toggle-ghost-parts" type="checkbox" aria-label="Toggle translucent ghost tool preview" ${this.state.showGhostParts ? 'checked' : ''} />
-            <span class="switch-track"></span>
-          </label>
-        </div>
-
-        <div class="adv-row" style="margin-top:10px;">
-          <span class="adv-row-label">Stackable Lip</span>
-          <label class="switch">
-            <input id="toggle-preview-stackable" type="checkbox" aria-label="Toggle stackable lip" ${bin.stackable ? 'checked' : ''} />
-            <span class="switch-track"></span>
-          </label>
-        </div>
-
-        <div class="adv-row" style="margin-top:10px;">
-          <span class="adv-row-sub">Bin Height (${heights.totalHeight.toFixed(1)} mm)</span>
-          <div class="stepper compact">
-            <button id="step-prev-u-dec" type="button" aria-label="Decrease U height" ${activeU <= 2 ? 'disabled' : ''}>−</button>
-            <span class="stepper-val">${activeU}U</span>
-            <button id="step-prev-u-inc" type="button" aria-label="Increase U height" ${activeU >= 12 ? 'disabled' : ''}>+</button>
-          </div>
-        </div>
-
-        ${
-          maxProtrusionMm > 1.0 && bin.stackable
-            ? `
-          <div class="inline-note" style="margin-top:8px;">
-            ${ICONS.alert}
-            <span class="inline-note-text">Tool rises ~${maxProtrusionMm.toFixed(1)} mm above deck — increase height or disable stackable lip if stacking bins on top.</span>
-          </div>
-        `
-            : ''
-        }
-
-        ${
-          issues.length > 0
-            ? `
-          <div class="inline-note ${issues.some((i) => i.severity === 'error') ? 'capture-note-err' : ''}" style="margin-top:8px;">
-            ${ICONS.alert}
-            <span class="inline-note-text">${escapeHtml(issues[0].message)}</span>
-          </div>
-        `
-            : ''
-        }
-      </div>
-
-      <div class="card-section">
-        <span class="field-label">Filament Color</span>
-        <div class="cutout-swatch-row" role="group" aria-label="Bin filament preview color">
-          ${FILAMENT_COLORS.map(
-            (hex) => `
-            <button
-              type="button"
-              class="cutout-color-swatch ${bin.color.toLowerCase() === hex.toLowerCase() ? 'active' : ''}"
-              data-cutout-color="${hex}"
-              style="background:${hex}"
-              aria-label="Select filament color ${hex}"
-              aria-pressed="${bin.color.toLowerCase() === hex.toLowerCase()}"
-            ></button>
-          `,
-          ).join('')}
-        </div>
-      </div>
-    `;
-
-    card.querySelector<HTMLInputElement>('#toggle-ghost-parts')?.addEventListener('change', (e) => {
-      this.state.showGhostParts = (e.target as HTMLInputElement).checked;
-      this.saveState();
-      this.renderViewport(false, this.getProjectPackResult());
-    });
-    card.querySelector<HTMLInputElement>('#toggle-preview-stackable')?.addEventListener('change', (e) => {
-      this.mutateActiveBin((b) => (b.stackable = (e.target as HTMLInputElement).checked), 'Toggle stackable lip');
-    });
-    card.querySelector('#step-prev-u-dec')?.addEventListener('click', () => {
-      this.mutateActiveBin((b) => {
-        b.customU = Math.max(2, resolveBinHeightU(b) - 1);
-        b.useCustomU = true;
-      }, 'Adjust height');
-    });
-    card.querySelector('#step-prev-u-inc')?.addEventListener('click', () => {
-      this.mutateActiveBin((b) => {
-        b.customU = Math.min(12, resolveBinHeightU(b) + 1);
-        b.useCustomU = true;
-      }, 'Adjust height');
-    });
-    card.querySelectorAll<HTMLButtonElement>('[data-cutout-color]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const hex = btn.dataset.cutoutColor;
-        if (!hex) return;
-        this.mutateActiveBin((b) => (b.color = hex), 'Change bin color');
-      });
-    });
-
-    card.scrollTop = prevScroll;
-  }
-
-  private renderCutoutPreviewRightCard(card: HTMLElement): void {
-    const prevScroll = card.scrollTop;
-    const bin = this.state.cutoutBin;
-    const pockets = bin.cutouts ?? [];
-    const isEditingDrawer = Boolean(
-      this.state.editingDrawerBinId && this.state.bins.some((b) => b.id === this.state.editingDrawerBinId),
-    );
-
-    card.innerHTML = `
-      <div class="card-section">
-        <span class="field-label">Export Printable Model</span>
-        <p class="muted-helper" style="margin-top:4px;">
-          100% watertight solid-deck mesh with 45° lead-in chamfers and Gridfinity base feet. Recommended: 15% gyroid infill, 3 wall loops.
-        </p>
-
-        <div class="step-cta-stack" style="margin-top:10px;">
-          <button id="btn-cutout-export-3mf" type="button" class="btn-export full-w">
-            ${ICONS.download}<span>Download Bambu Studio (.3mf)</span>
-          </button>
-          <button id="btn-cutout-export-stl" type="button" class="quiet-outline-btn full-w">
-            ${ICONS.download}<span>Download Standard Mesh (.stl)</span>
-          </button>
-          <button
-            id="btn-cutout-export-testfit"
-            type="button"
-            class="quiet-outline-btn full-w"
-            ${pockets.length === 0 ? 'disabled' : ''}
-            title="Export a fast 2 mm outline ring (~5 min print) to verify physical tool fit before printing the full bin"
-          >
-            ${ICONS.ruler}<span>Export 2 mm Test-Fit Ring (.3mf)</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="card-section">
-        <span class="field-label">Multi-Bin Drawer Set</span>
-        <p class="muted-helper" style="margin-top:4px;">
-          ${
-            isEditingDrawer
-              ? 'Save your pocket edits directly back into your Multi-Bin drawer layout.'
-              : 'Send this custom cutout tray into your Multi-Bin drawer alongside standard bins & baseplates.'
-          }
-        </p>
-        <div class="step-cta-stack" style="margin-top:10px;">
-          <button id="btn-cutout-send-drawer" type="button" class="btn-step-next">
-            ${ICONS.grid}
-            <span>${isEditingDrawer ? 'Update Drawer Bin' : 'Add to Multi-Bin Drawer'}</span>
-            ${ICONS.arrowRight}
-          </button>
-          ${
-            isEditingDrawer
-              ? `<button id="btn-cutout-save-new-drawer" type="button" class="quiet-outline-btn full-w">${ICONS.plus}<span>Save as New Drawer Bin</span></button>`
-              : ''
-          }
-          <button id="btn-cutout-back-arrange" type="button" class="quiet-outline-btn full-w">
-            ${ICONS.arrowLeft}<span>Back to 2D Arrange</span>
-          </button>
-        </div>
-      </div>
-    `;
-
-    card.querySelector('#btn-cutout-export-3mf')?.addEventListener('click', () => this.exportSingleBin3mf(bin));
-    card.querySelector('#btn-cutout-export-stl')?.addEventListener('click', () => this.exportSingleBin(bin));
-    card.querySelector('#btn-cutout-export-testfit')?.addEventListener('click', () => this.exportCutoutTestFitRing(bin));
-    card.querySelector('#btn-cutout-send-drawer')?.addEventListener('click', () => this.sendCutoutBinToDrawer(false));
-    card.querySelector('#btn-cutout-save-new-drawer')?.addEventListener('click', () => this.sendCutoutBinToDrawer(true));
-    card.querySelector('#btn-cutout-back-arrange')?.addEventListener('click', () => this.setCutoutStep('arrange'));
 
     card.scrollTop = prevScroll;
   }

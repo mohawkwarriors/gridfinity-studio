@@ -486,8 +486,9 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     obj.mode === 'multi' ? 'multi' : obj.mode === 'cutout' ? 'cutout' : 'single';
   const workflowStep: WorkflowStep =
     obj.workflowStep === 'configure' || obj.workflowStep === 'export' ? obj.workflowStep : 'plan';
+  const rawCutoutStep: string = typeof obj.cutoutStep === 'string' ? obj.cutoutStep : '';
   const cutoutStep: CutoutWorkflowStep =
-    obj.cutoutStep === 'arrange' || obj.cutoutStep === 'preview' ? obj.cutoutStep : 'capture';
+    rawCutoutStep === 'arrange' || rawCutoutStep === 'preview' ? 'arrange' : 'capture';
   const previewMode: PreviewMode = obj.previewMode === 'plates' ? 'plates' : 'drawer';
   const bedPresetId: BedPresetId =
     typeof obj.bedPresetId === 'string' && obj.bedPresetId in BED_PRESETS
