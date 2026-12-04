@@ -1722,19 +1722,49 @@ input:focus-visible,
 
 .layer-seg {
   padding: 2px;
+  height: 28px;
+  align-items: center;
 }
 
 .layer-seg button {
-  padding: 4px 10px;
+  height: 22px;
+  padding: 0 10px;
   font-size: 11.5px;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
 }
 
 .layer-seg.compact-layers button {
-  padding: 4px 7px;
+  padding: 0 7px;
   font-size: 11px;
+}
+
+.drawer-status-slot {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.drawer-status-slot .drawer-hint {
+  margin: 0;
+  line-height: 1.38;
+}
+
+.drawer-status-slot .drawer-status-note {
+  width: 100%;
+  height: 100%;
+  padding: 5px 8px;
+  align-items: center;
+  line-height: 1.3;
+}
+
+.drawer-status-slot .drawer-status-note svg {
+  flex-shrink: 0;
 }
 
 .layer-stepper {
@@ -2531,6 +2561,10 @@ input:focus-visible,
     width: 96px;
   }
 
+  .layer-seg {
+    height: auto;
+  }
+
   .height-pill-toggle button,
   .layer-seg button,
   .quiet-sub-seg button,
@@ -2635,53 +2669,32 @@ input:focus-visible,
   right: 318px;
 }
 
-/* Step 1: Capture & Multi-View Calibration Workspace */
-.capture-workspace {
-  display: grid;
-  grid-template-columns: 332px minmax(0, 1fr);
-  gap: 14px;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-}
-
-.capture-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-  min-height: 0;
-  padding-right: 2px;
-}
-
-.capture-card {
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #e6e0d6;
-  border-radius: 14px;
-  padding: 13px 14px;
-  box-shadow: 0 4px 18px rgba(72, 56, 38, 0.055);
-}
-
+/* Step 1: Capture Controls inside native Left (268px) & Right (288px) Floating Cards */
 .capture-mat-actions {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   margin-top: 10px;
 }
 
+.capture-mat-sub-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
 .capture-mat-btn-main {
-  flex: 1 1 auto;
   justify-content: center;
-  height: 36px;
+  height: 32px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .capture-mat-btn-sub {
-  height: 36px;
-  padding: 0 10px;
-  font-size: 12px;
-  flex-shrink: 0;
+  width: 100%;
+  height: 29px;
+  padding: 0 8px;
+  font-size: 11.5px;
 }
 
 .capture-inline-num {
@@ -2715,13 +2728,14 @@ input:focus-visible,
 .capture-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   background: #ece8e0;
   color: #59534b;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .capture-badge.is-3d {
@@ -2741,15 +2755,17 @@ input:focus-visible,
 .capture-tool-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   margin-top: 10px;
 }
 
 .capture-tool-btn {
   flex: 1 1 0;
-  height: 32px;
-  padding: 0 6px;
-  font-size: 11.5px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px;
+  gap: 3px;
+  font-size: 11px;
   justify-content: center;
 }
 
@@ -2764,22 +2780,35 @@ input:focus-visible,
 
 .capture-ruler-panel {
   margin-top: 8px;
-  padding: 8px 10px;
+  padding: 8px 9px;
   border-radius: 9px;
   background: #f8f5ef;
   border: 1px solid #e6e0d6;
+}
+
+.capture-ruler-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.capture-ruler-controls .studio-num-input {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+  text-align: left;
 }
 
 .mini-apply-btn {
   height: 30px;
   padding: 0 9px;
   font-size: 11.5px;
+  flex-shrink: 0;
 }
 
 .capture-part-meta {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid #ede8df;
+  margin-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2822,16 +2851,16 @@ input:focus-visible,
 .capture-library-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 7px;
+  padding: 6px 7px;
   border-radius: 9px;
   border: 1px solid #e6e0d6;
   background: #faf8f4;
 }
 
 .part-thumb-svg {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   border-radius: 6px;
   background: #ffffff;
@@ -2868,8 +2897,9 @@ input:focus-visible,
 
 .capture-use-btn {
   height: 28px;
-  padding: 0 8px;
+  padding: 0 7px;
   font-size: 11.5px;
+  flex-shrink: 0;
 }
 
 /* Step 1 Main Canvas & Photo Strip */
@@ -2877,6 +2907,8 @@ input:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 10px;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   min-height: 0;
 }
@@ -2885,8 +2917,9 @@ input:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 11px 14px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.96);
   border: 1.5px dashed #d6cec1;
@@ -2904,6 +2937,7 @@ input:focus-visible,
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 200px;
 }
 
 .capture-upload-copy strong {
@@ -2919,6 +2953,7 @@ input:focus-visible,
 .capture-upload-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
 }
@@ -3373,32 +3408,6 @@ input:focus-visible,
   box-shadow: 0 0 0 2px #a84a23;
 }
 
-/* Medium Desktop (901px–1180px): keep 2D Arrange board roomy between sidebars */
-@media (min-width: 901px) and (max-width: 1180px) {
-  .studio-shell.mode-cutout .floating-card.left {
-    width: 242px;
-  }
-
-  .studio-shell.mode-cutout .floating-card.right {
-    width: 250px;
-  }
-
-  .studio-shell.mode-cutout .step-cta-stack .btn-export {
-    padding: 0 10px;
-    font-size: 12px;
-    gap: 5px;
-  }
-
-  .cutout-stage.with-sidebars {
-    left: 268px;
-    right: 276px;
-  }
-
-  .capture-workspace {
-    grid-template-columns: 296px minmax(0, 1fr);
-  }
-}
-
 /* Mobile / Narrow Stacking for Custom Cutout Stage */
 @media (max-width: 900px) {
   .cutout-stage,
@@ -3414,27 +3423,17 @@ input:focus-visible,
     min-height: 0;
   }
 
-  .cutout-stage.with-sidebars {
+  .cutout-stage.is-arrange {
     height: 410px;
-  }
-
-  .capture-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-  }
-
-  .capture-main {
-    order: -1;
-  }
-
-  .capture-sidebar {
-    overflow: visible;
-    padding-right: 0;
   }
 
   .capture-upload-bar {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .capture-upload-copy {
+    flex: 0 0 auto;
   }
 
   .capture-upload-actions {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GF, createDefaultBin } from '../src/core/constants';
+import { GF, MAX_DRAWER_LAYERS, createDefaultBin } from '../src/core/constants';
 import { autofillDrawerGrid, optimizeDrawerLayout } from '../src/core/drawerOptimizer';
 import {
   HistoryManager,
@@ -309,6 +309,20 @@ describe('2-Layer Stacked Drawer Planning & Undo/Redo History', () => {
     const invalidL3 = isLayerCellsValid(sanitized.bins, 6, 4, [[4, 0]], 2);
     expect(invalidL3.valid).toBe(false);
     expect(invalidL3.reason).toBe('unsupported');
+
+    // Layer cap is strictly 3 layers; higher persisted layer counts or Layer 4 bins are clamped cleanly
+    expect(MAX_DRAWER_LAYERS).toBe(3);
+    const clamped = sanitizeProjectState({
+      layerCount: 5,
+      activeLayer: 3,
+      bins: [
+        { id: 'b1', gridX: 2, gridY: 2, heightPreset: 'half', stackable: true, drawerX: 0, drawerY: 0, drawerLayer: 0 },
+        { id: 'b4', gridX: 2, gridY: 2, heightPreset: 'half', stackable: true, drawerX: 2, drawerY: 0, drawerLayer: 3 },
+      ],
+    });
+    expect(clamped.layerCount).toBe(3);
+    expect(clamped.activeLayer).toBe(0);
+    expect(clamped.bins.find((b) => b.id === 'b4')?.drawerLayer).toBe(0);
 
     // Undo/Redo preserves layerCount changes
     const history = new HistoryManager<ReturnType<typeof captureHistorySnapshot>>(20);

@@ -6,7 +6,7 @@ import type {
   LabelStyleConfig,
 } from './types';
 
-export const MAX_DRAWER_LAYERS = 4;
+export const MAX_DRAWER_LAYERS = 3;
 
 /** Official Gridfinity dimensional constants (millimeters) */
 export const GF = {

@@ -1229,21 +1229,27 @@ class GridfinityStudioApp {
     const showArrangeStage = isCutout && this.state.cutoutStep === 'arrange';
     const show3dStage = !showCaptureStage && !showArrangeStage;
 
+    const leftCard = this.root.querySelector<HTMLElement>('#left-inspector')!;
+    const rightShell = this.root.querySelector<HTMLElement>('#right-planner-shell')!;
+    const rightCard = this.root.querySelector<HTMLElement>('#right-planner')!;
     let canvasJustRevealed = false;
     if (showCaptureStage) {
       this.cutoutCanvas.unmount();
       canvasStage.style.display = 'none';
       cutoutStage.style.display = 'flex';
       cutoutStage.setAttribute('role', 'main');
-      cutoutStage.classList.remove('with-sidebars');
-      leftShell.style.display = 'none';
-      this.cutoutCapture.mount(cutoutStage);
+      cutoutStage.classList.add('with-sidebars', 'is-capture');
+      cutoutStage.classList.remove('is-arrange');
+      leftShell.style.display = '';
+      rightShell.style.display = '';
+      this.cutoutCapture.mount(cutoutStage, leftCard, rightCard);
     } else if (showArrangeStage) {
       this.cutoutCapture.unmount();
       canvasStage.style.display = 'none';
       cutoutStage.style.display = 'flex';
       cutoutStage.setAttribute('role', 'main');
-      cutoutStage.classList.add('with-sidebars');
+      cutoutStage.classList.add('with-sidebars', 'is-arrange');
+      cutoutStage.classList.remove('is-capture');
       leftShell.style.display = '';
       this.cutoutCanvas.mount(
         cutoutStage,
@@ -1262,7 +1268,7 @@ class GridfinityStudioApp {
       this.cutoutCanvas.unmount();
       cutoutStage.style.display = 'none';
       cutoutStage.removeAttribute('role');
-      cutoutStage.classList.remove('with-sidebars');
+      cutoutStage.classList.remove('with-sidebars', 'is-capture', 'is-arrange');
       leftShell.style.display = '';
       canvasJustRevealed = canvasStage.style.display === 'none';
       canvasStage.style.display = '';
@@ -1396,7 +1402,7 @@ class GridfinityStudioApp {
           <div class="shortcut-row"><span>Rotate tray / cutout 90°</span><kbd>R</kbd></div>
           <div class="shortcut-row"><span>Duplicate tray</span><kbd>D</kbd></div>
           <div class="shortcut-row"><span>Delete tray / cutout</span><kbd>Del</kbd></div>
-          <div class="shortcut-row"><span>Switch layers</span><kbd>1</kbd>–<kbd>4</kbd></div>
+          <div class="shortcut-row"><span>Switch layers</span><kbd>1</kbd>–<kbd>3</kbd></div>
           <div class="shortcut-row"><span>Close menu / tool</span><kbd>Esc</kbd></div>
         </div>
       </div>
@@ -1722,7 +1728,6 @@ class GridfinityStudioApp {
     const card = this.root.querySelector<HTMLElement>('#left-inspector')!;
     if (this.state.mode === 'cutout') {
       if (this.state.cutoutStep === 'capture') {
-        card.innerHTML = '';
         return;
       }
       if (this.state.cutoutStep === 'arrange') {
@@ -3244,12 +3249,10 @@ class GridfinityStudioApp {
     const card = this.root.querySelector<HTMLElement>('#right-planner')!;
 
     if (this.state.mode === 'cutout') {
+      shell.style.display = '';
       if (this.state.cutoutStep === 'capture') {
-        shell.style.display = 'none';
-        card.innerHTML = '';
         return;
       }
-      shell.style.display = '';
       if (this.state.cutoutStep === 'arrange') {
         this.renderCutoutArrangeRightCard(card);
       } else {
@@ -3594,20 +3597,18 @@ class GridfinityStudioApp {
           </button>
         </div>
 
-        ${
-          layer > 0 && stackableSupportCells === 0
-            ? `<div class="inline-note">${ICONS.alert}<span>Add stackable trays (≤10U) on Layer ${layer} first to unlock Layer ${layer + 1} stacking.</span></div>`
-            : ''
-        }
-
         <div id="drawer-grid-mount"></div>
-        <p class="drawer-hint">
+        <div class="drawer-status-slot">
           ${
-            layer === 0
-              ? 'Drag empty cells to draw · Drag a bin to redraw over neighbors'
-              : 'Drag stackable cells to stack · Drag a bin to redraw'
+            layer > 0 && stackableSupportCells === 0
+              ? `<div class="inline-note drawer-status-note" role="status">${ICONS.alert}<span class="inline-note-text">Add stackable trays (≤10U) on Layer ${layer} first to unlock Layer ${layer + 1} stacking.</span></div>`
+              : `<p class="drawer-hint">${
+                  layer === 0
+                    ? 'Drag empty cells to draw · Drag a bin to redraw over neighbors'
+                    : 'Drag stackable cells to stack · Drag a bin to redraw'
+                }</p>`
           }
-        </p>
+        </div>
 
         ${
           unplacedActive > 0

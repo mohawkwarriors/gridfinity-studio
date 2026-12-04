@@ -173,6 +173,8 @@ async function decodePhotoFile(file: File): Promise<{
 export class CutoutCaptureController {
   private callbacks: CutoutCaptureCallbacks;
   private container: HTMLElement | null = null;
+  private leftCard: HTMLElement | null = null;
+  private rightCard: HTMLElement | null = null;
   private mounted = false;
 
   // Transient in-memory capture state (never written to localStorage)
@@ -217,13 +219,37 @@ export class CutoutCaptureController {
     this.callbacks = callbacks;
   }
 
-  public mount(container: HTMLElement): void {
-    if (this.mounted && this.container === container) {
+  private q<T extends Element>(selector: string): T | null {
+    return (
+      this.leftCard?.querySelector<T>(selector) ??
+      this.rightCard?.querySelector<T>(selector) ??
+      this.container?.querySelector<T>(selector) ??
+      null
+    );
+  }
+
+  private qAll<T extends Element>(selector: string): T[] {
+    const out: T[] = [];
+    if (this.leftCard) out.push(...this.leftCard.querySelectorAll<T>(selector));
+    if (this.rightCard) out.push(...this.rightCard.querySelectorAll<T>(selector));
+    if (this.container) out.push(...this.container.querySelectorAll<T>(selector));
+    return out;
+  }
+
+  public mount(container: HTMLElement, leftCard: HTMLElement, rightCard: HTMLElement): void {
+    if (
+      this.mounted &&
+      this.container === container &&
+      this.leftCard === leftCard &&
+      this.rightCard === rightCard
+    ) {
       this.syncExternalState();
       this.drawTraceCanvas();
       return;
     }
     this.container = container;
+    this.leftCard = leftCard;
+    this.rightCard = rightCard;
     this.mounted = true;
     this.renderShell();
     this.syncAllUi();
@@ -243,6 +269,14 @@ export class CutoutCaptureController {
     if (this.container) {
       this.container.innerHTML = '';
       this.container = null;
+    }
+    if (this.leftCard) {
+      this.leftCard.innerHTML = '';
+      this.leftCard = null;
+    }
+    if (this.rightCard) {
+      this.rightCard.innerHTML = '';
+      this.rightCard = null;
     }
     this.canvasOverlayBuf = null;
   }
@@ -267,11 +301,11 @@ export class CutoutCaptureController {
     this.isProcessing = false;
     this.toolMode = 'none';
     if (this.mounted && this.container) {
-      const nameInput = this.container.querySelector<HTMLInputElement>('#capture-part-name');
+      const nameInput = this.q<HTMLInputElement>('#capture-part-name');
       if (nameInput) nameInput.value = '';
-      const heightInput = this.container.querySelector<HTMLInputElement>('#capture-part-height');
+      const heightInput = this.q<HTMLInputElement>('#capture-part-height');
       if (heightInput) heightInput.value = String(this.manualHeightMm);
-      const rulerInput = this.container.querySelector<HTMLInputElement>('#capture-ruler-input');
+      const rulerInput = this.q<HTMLInputElement>('#capture-ruler-input');
       if (rulerInput) rulerInput.value = '';
       this.syncAllUi();
       this.drawTraceCanvas();
@@ -281,17 +315,17 @@ export class CutoutCaptureController {
   public syncExternalState(): void {
     if (!this.mounted || !this.container) return;
     const matSize = this.callbacks.getMatSize();
-    this.container.querySelectorAll<HTMLButtonElement>('[data-mat-size]').forEach((btn) => {
+    this.qAll<HTMLButtonElement>('[data-mat-size]').forEach((btn) => {
       const on = btn.dataset.matSize === matSize;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-pressed', String(on));
     });
 
-    const scaleInput = this.container.querySelector<HTMLInputElement>('#capture-scale-check-input');
+    const scaleInput = this.q<HTMLInputElement>('#capture-scale-check-input');
     if (scaleInput && document.activeElement !== scaleInput) {
       scaleInput.value = (this.callbacks.getMatScaleFactor() * 100).toFixed(1);
     }
-    const scaleBadge = this.container.querySelector<HTMLElement>('#capture-scale-factor-badge');
+    const scaleBadge = this.q<HTMLElement>('#capture-scale-factor-badge');
     if (scaleBadge) {
       const f = this.callbacks.getMatScaleFactor();
       scaleBadge.textContent = Math.abs(f - 1) < 0.001 ? '100.0%' : `${(f * 100).toFixed(1)}%`;
@@ -301,218 +335,223 @@ export class CutoutCaptureController {
   }
 
   private renderShell(): void {
-    if (!this.container) return;
+    if (!this.container || !this.leftCard || !this.rightCard) return;
     const matSize = this.callbacks.getMatSize();
     const scaleFactor = this.callbacks.getMatScaleFactor();
 
-    this.container.innerHTML = `
-      <div class="capture-workspace">
-        <div class="capture-sidebar">
-          <section class="capture-card">
-            <div class="row-between">
-              <span class="field-label">1. Printable Calibration Mat</span>
-              <div class="pill-segmented mini-unit-seg" role="group" aria-label="Calibration mat paper size">
-                <button type="button" data-mat-size="letter" class="${matSize === 'letter' ? 'active' : ''}" aria-pressed="${matSize === 'letter'}">Letter</button>
-                <button type="button" data-mat-size="a4" class="${matSize === 'a4' ? 'active' : ''}" aria-pressed="${matSize === 'a4'}">A4</button>
-              </div>
-            </div>
-            <p class="muted-helper" style="margin-top:6px;">
-              Print at <strong>100% / Actual Size</strong>. Place your tool inside the dotted grid, then snap <strong>1 overhead + 2–3 tilted photos</strong> from different sides for automatic 3D depth &amp; parallax removal.
-            </p>
-            <div class="capture-mat-actions">
-              <button id="btn-download-mat-pdf" type="button" class="btn-export capture-mat-btn-main">
-                ${ICONS.pdf}<span>Download 1:1 PDF</span>
-              </button>
-              <button id="btn-print-mat" type="button" class="quiet-outline-btn capture-mat-btn-sub" title="Open print dialog at 1:1 scale">
-                ${ICONS.print}<span>Print</span>
-              </button>
-              <button id="btn-download-mat-svg" type="button" class="quiet-outline-btn capture-mat-btn-sub" title="Download vector SVG calibration mat">
-                <span>SVG</span>
-              </button>
-            </div>
-
-            <button id="btn-toggle-scale-check" type="button" class="sub-accordion-trigger ${this.scaleCheckOpen ? 'open' : ''}" aria-expanded="${this.scaleCheckOpen}" style="margin-top:8px;">
-              <span>Printer Scale Check</span>
-              <span class="sub-accordion-meta">
-                <span id="capture-scale-factor-badge">${(scaleFactor * 100).toFixed(1)}%</span>
-                <span class="accordion-chevron">${ICONS.chevronDown}</span>
-              </span>
+    this.leftCard.innerHTML = `
+      <div class="card-section">
+        <div class="row-between">
+          <span class="field-label">Calibration Mat</span>
+          <div class="pill-segmented mini-unit-seg" role="group" aria-label="Calibration mat paper size">
+            <button type="button" data-mat-size="letter" class="${matSize === 'letter' ? 'active' : ''}" aria-pressed="${matSize === 'letter'}">Letter</button>
+            <button type="button" data-mat-size="a4" class="${matSize === 'a4' ? 'active' : ''}" aria-pressed="${matSize === 'a4'}">A4</button>
+          </div>
+        </div>
+        <p class="muted-helper" style="margin-top:6px;">
+          Print at <strong>100% / Actual Size</strong>. Snap <strong>1 overhead + 2–3 tilted shots</strong> around your tool for 3D depth.
+        </p>
+        <div class="capture-mat-actions">
+          <button id="btn-download-mat-pdf" type="button" class="btn-export full-w capture-mat-btn-main">
+            ${ICONS.pdf}<span>Download 1:1 PDF</span>
+          </button>
+          <div class="capture-mat-sub-row">
+            <button id="btn-print-mat" type="button" class="quiet-outline-btn capture-mat-btn-sub" title="Open print dialog at 1:1 scale">
+              ${ICONS.print}<span>Print</span>
             </button>
-            <div id="capture-scale-check-body" class="sub-accordion-body" style="display:${this.scaleCheckOpen ? 'flex' : 'none'}">
-              <div class="row-between">
-                <label class="adv-row-sub" for="capture-scale-check-input">Measured 100 mm bar</label>
-                <div class="capture-inline-num">
-                  <input
-                    id="capture-scale-check-input"
-                    type="number"
-                    class="studio-num-input"
-                    min="85"
-                    max="115"
-                    step="0.5"
-                    value="${(scaleFactor * 100).toFixed(1)}"
-                    aria-label="Measured printed length of the 100 mm verification bar in millimeters"
-                  />
-                  <span class="field-meta">mm</span>
-                </div>
-              </div>
-              <p class="muted-helper">Measure the 100 mm bar on your printed sheet with a ruler to auto-correct printer scaling.</p>
-            </div>
-          </section>
-
-          <section class="capture-card" id="capture-trace-controls-card">
-            <div class="row-between">
-              <span class="field-label">2. Trace &amp; Dimensions</span>
-              <span id="capture-mode-badge" class="capture-badge">Waiting for photo</span>
-            </div>
-
-            <div class="capture-slider-group">
-              <div class="scoop-radius-head">
-                <label for="capture-sensitivity">Edge Sensitivity</label>
-                <span id="capture-sensitivity-val" class="scoop-radius-val">${Math.round(this.sensitivity * 100)}%</span>
-              </div>
-              <input id="capture-sensitivity" type="range" class="scoop-radius-slider" min="0.15" max="0.90" step="0.05" value="${this.sensitivity}" aria-label="Edge detection sensitivity" />
-            </div>
-
-            <div class="capture-slider-group">
-              <div class="scoop-radius-head">
-                <label for="capture-shadow">Shadow Suppression</label>
-                <span id="capture-shadow-val" class="scoop-radius-val">${Math.round(this.shadowSuppression * 100)}%</span>
-              </div>
-              <input id="capture-shadow" type="range" class="scoop-radius-slider" min="0.10" max="0.95" step="0.05" value="${this.shadowSuppression}" aria-label="Cast shadow suppression strength" />
-            </div>
-
-            <div class="capture-tool-row" role="group" aria-label="Mask touch-up and ruler tools">
-              <button id="btn-tool-paint" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Paint to include missing tool areas">
-                ${ICONS.brush}<span>Paint</span>
-              </button>
-              <button id="btn-tool-erase" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Erase shadows or stray background pixels">
-                ${ICONS.eraser}<span>Erase</span>
-              </button>
-              <button id="btn-tool-ruler" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Drag across a known feature to calibrate scale">
-                ${ICONS.ruler}<span>Ruler</span>
-              </button>
-              <button id="btn-brush-undo" type="button" class="mini-icon-btn" title="Undo brush stroke" aria-label="Undo brush stroke" disabled>
-                ${ICONS.undo}
-              </button>
-            </div>
-
-            <div id="capture-brush-size-row" class="capture-slider-group" style="display:none">
-              <div class="scoop-radius-head">
-                <label for="capture-brush-size">Brush Radius</label>
-                <span id="capture-brush-size-val" class="scoop-radius-val">${this.brushRadiusMm.toFixed(1)} mm</span>
-              </div>
-              <input id="capture-brush-size" type="range" class="scoop-radius-slider" min="1.5" max="14" step="0.5" value="${this.brushRadiusMm}" aria-label="Touch-up brush radius in millimeters" />
-            </div>
-
-            <div id="capture-ruler-panel" class="capture-ruler-panel" style="display:none">
-              <p class="muted-helper" id="capture-ruler-hint">Drag across two points on the tool, then enter the known physical length.</p>
-              <div class="row-between" style="margin-top:6px;">
-                <label class="adv-row-sub" for="capture-ruler-input">Known Span</label>
-                <div class="capture-inline-num">
-                  <input id="capture-ruler-input" type="number" class="studio-num-input" min="5" max="320" step="0.5" placeholder="mm" aria-label="Known physical span length in millimeters" />
-                  <button id="btn-ruler-apply" type="button" class="quiet-outline-btn mini-apply-btn">Lock</button>
-                  <button id="btn-ruler-reset" type="button" class="mini-icon-btn" title="Reset ruler lock" aria-label="Reset ruler lock">×</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="capture-part-meta">
-              <div class="capture-field-row">
-                <label class="adv-row-sub" for="capture-part-name">Part Name</label>
-                <input
-                  id="capture-part-name"
-                  type="text"
-                  class="studio-text-input"
-                  maxlength="40"
-                  placeholder="e.g. Digital Calipers"
-                  value="${escapeHtml(this.partName)}"
-                  autocomplete="off"
-                />
-              </div>
-
-              <div class="row-between" style="margin-top:8px;">
-                <label class="adv-row-sub" for="capture-part-height">Tool Thickness</label>
-                <div class="capture-inline-num">
-                  <input
-                    id="capture-part-height"
-                    type="number"
-                    class="studio-num-input"
-                    min="2"
-                    max="100"
-                    step="1"
-                    value="${this.manualHeightMm}"
-                    aria-label="Tool thickness in millimeters"
-                  />
-                  <span class="field-meta">mm</span>
-                </div>
-              </div>
-
-              <div id="capture-dims-readout" class="capture-dims-bar">
-                <span id="capture-dims-text">Upload 1–6 photos or an SVG outline</span>
-                <span id="capture-rms-text" class="field-meta"></span>
-              </div>
-
-              <button id="btn-save-part-arrange" type="button" class="btn-step-next" disabled>
-                <span>Save Part &amp; Arrange</span>
-                ${ICONS.arrowRight}
-              </button>
-            </div>
-          </section>
-
-          <section class="capture-card" id="capture-library-card">
-            <div class="row-between">
-              <span class="field-label">Saved Parts</span>
-              <span id="capture-library-count" class="field-meta">0</span>
-            </div>
-            <div id="capture-library-list" class="capture-library-list"></div>
-          </section>
+            <button id="btn-download-mat-svg" type="button" class="quiet-outline-btn capture-mat-btn-sub" title="Download vector SVG calibration mat">
+              <span>SVG</span>
+            </button>
+          </div>
         </div>
 
-        <div class="capture-main">
-          <div class="capture-upload-bar" id="capture-dropzone" role="region" aria-label="Photo and SVG upload dropzone">
-            <div class="capture-upload-copy">
-              <strong>Add Tool Photos (1–6 angles)</strong>
-              <span>1 overhead + 2–3 tilted angles remove height parallax &amp; auto-measure depth.</span>
+        <button id="btn-toggle-scale-check" type="button" class="sub-accordion-trigger ${this.scaleCheckOpen ? 'open' : ''}" aria-expanded="${this.scaleCheckOpen}" style="margin-top:8px;">
+          <span>Printer Scale Check</span>
+          <span class="sub-accordion-meta">
+            <span id="capture-scale-factor-badge">${(scaleFactor * 100).toFixed(1)}%</span>
+            <span class="accordion-chevron">${ICONS.chevronDown}</span>
+          </span>
+        </button>
+        <div id="capture-scale-check-body" class="sub-accordion-body" style="display:${this.scaleCheckOpen ? 'flex' : 'none'}">
+          <div class="row-between">
+            <label class="adv-row-sub" for="capture-scale-check-input">100 mm bar</label>
+            <div class="capture-inline-num">
+              <input
+                id="capture-scale-check-input"
+                type="number"
+                class="studio-num-input"
+                min="85"
+                max="115"
+                step="0.5"
+                value="${(scaleFactor * 100).toFixed(1)}"
+                aria-label="Measured printed length of the 100 mm verification bar in millimeters"
+              />
+              <span class="field-meta">mm</span>
             </div>
-            <div class="capture-upload-actions">
-              <button id="btn-add-photos" type="button" class="btn-export">
-                ${ICONS.camera}<span>Add Photos</span>
-              </button>
-              <button id="btn-import-svg" type="button" class="quiet-outline-btn" title="Import 1:1 SVG tool silhouette">
-                ${ICONS.upload}<span>Import SVG</span>
-              </button>
-              <button id="btn-clear-photos" type="button" class="quiet-outline-btn danger-outline" style="display:none" title="Clear uploaded photos">
-                ${ICONS.trash}<span>Clear</span>
-              </button>
-            </div>
-            <input id="input-capture-photos" type="file" accept="image/*" multiple style="display:none" />
-            <input id="input-capture-svg" type="file" accept=".svg,image/svg+xml" style="display:none" />
+          </div>
+          <p class="muted-helper">Measure the printed 100 mm bar with a ruler to auto-correct printer scaling.</p>
+        </div>
+      </div>
+
+      <div class="card-section" id="capture-trace-controls-card">
+        <div class="row-between">
+          <span class="field-label">Trace Tuning</span>
+          <span id="capture-mode-badge" class="capture-badge">No photo</span>
+        </div>
+
+        <div class="capture-slider-group">
+          <div class="scoop-radius-head">
+            <label for="capture-sensitivity">Edge Sensitivity</label>
+            <span id="capture-sensitivity-val" class="scoop-radius-val">${Math.round(this.sensitivity * 100)}%</span>
+          </div>
+          <input id="capture-sensitivity" type="range" class="scoop-radius-slider" min="0.15" max="0.90" step="0.05" value="${this.sensitivity}" aria-label="Edge detection sensitivity" />
+        </div>
+
+        <div class="capture-slider-group">
+          <div class="scoop-radius-head">
+            <label for="capture-shadow">Shadow Suppression</label>
+            <span id="capture-shadow-val" class="scoop-radius-val">${Math.round(this.shadowSuppression * 100)}%</span>
+          </div>
+          <input id="capture-shadow" type="range" class="scoop-radius-slider" min="0.10" max="0.95" step="0.05" value="${this.shadowSuppression}" aria-label="Cast shadow suppression strength" />
+        </div>
+
+        <div class="capture-tool-row" role="group" aria-label="Mask touch-up and ruler tools">
+          <button id="btn-tool-paint" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Paint to include missing tool areas">
+            ${ICONS.brush}<span>Paint</span>
+          </button>
+          <button id="btn-tool-erase" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Erase shadows or stray background pixels">
+            ${ICONS.eraser}<span>Erase</span>
+          </button>
+          <button id="btn-tool-ruler" type="button" class="quiet-outline-btn capture-tool-btn" aria-pressed="false" title="Drag across a known feature to calibrate scale">
+            ${ICONS.ruler}<span>Ruler</span>
+          </button>
+          <button id="btn-brush-undo" type="button" class="mini-icon-btn" title="Undo brush stroke" aria-label="Undo brush stroke" disabled>
+            ${ICONS.undo}
+          </button>
+        </div>
+
+        <div id="capture-brush-size-row" class="capture-slider-group" style="display:none">
+          <div class="scoop-radius-head">
+            <label for="capture-brush-size">Brush Radius</label>
+            <span id="capture-brush-size-val" class="scoop-radius-val">${this.brushRadiusMm.toFixed(1)} mm</span>
+          </div>
+          <input id="capture-brush-size" type="range" class="scoop-radius-slider" min="1.5" max="14" step="0.5" value="${this.brushRadiusMm}" aria-label="Touch-up brush radius in millimeters" />
+        </div>
+
+        <div id="capture-ruler-panel" class="capture-ruler-panel" style="display:none">
+          <p class="muted-helper" id="capture-ruler-hint">Drag across two points on the tool, then enter the known physical length.</p>
+          <div class="capture-ruler-controls">
+            <input id="capture-ruler-input" type="number" class="studio-num-input" min="5" max="320" step="0.5" placeholder="Span (mm)" aria-label="Known physical span length in millimeters" />
+            <button id="btn-ruler-apply" type="button" class="quiet-outline-btn mini-apply-btn">Lock</button>
+            <button id="btn-ruler-reset" type="button" class="mini-icon-btn" title="Reset ruler lock" aria-label="Reset ruler lock">×</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.rightCard.innerHTML = `
+      <div class="card-section">
+        <div class="row-between">
+          <span class="field-label">Traced Part</span>
+          <span id="capture-rms-text" class="field-meta"></span>
+        </div>
+
+        <div class="capture-part-meta">
+          <div class="capture-field-row">
+            <label class="adv-row-sub" for="capture-part-name">Part Name</label>
+            <input
+              id="capture-part-name"
+              type="text"
+              class="studio-text-input"
+              maxlength="40"
+              placeholder="e.g. Digital Calipers"
+              value="${escapeHtml(this.partName)}"
+              autocomplete="off"
+            />
           </div>
 
-          <div id="capture-alerts" class="capture-alerts" aria-live="polite"></div>
-
-          <div class="capture-canvas-frame" id="capture-canvas-frame">
-            <canvas id="capture-trace-canvas" aria-label="Rectified calibration mat and traced tool silhouette"></canvas>
-            <div id="capture-empty-overlay" class="capture-empty-overlay">
-              <div class="capture-empty-inner">
-                <div class="capture-empty-icon">${ICONS.camera}</div>
-                <h2>Trace Any Tool to 0.5 mm Accuracy</h2>
-                <p>Drop 1–6 photos of your tool on the printed calibration mat — or import an existing SVG outline — to generate a custom fitted Gridfinity pocket.</p>
-                <div class="capture-empty-steps">
-                  <span><strong>1.</strong> Print Letter/A4 Mat at 100%</span>
-                  <span><strong>2.</strong> Place tool inside dotted zone</span>
-                  <span><strong>3.</strong> Snap 1 top + 2–3 tilted shots</span>
-                </div>
-              </div>
-            </div>
-            <div id="capture-processing-overlay" class="capture-processing-overlay" style="display:none">
-              <div class="capture-spinner" aria-hidden="true"></div>
-              <span id="capture-processing-label">Calibrating mat &amp; carving 3D silhouette…</span>
+          <div class="row-between" style="margin-top:6px;">
+            <label class="adv-row-sub" for="capture-part-height">Tool Thickness</label>
+            <div class="capture-inline-num">
+              <input
+                id="capture-part-height"
+                type="number"
+                class="studio-num-input"
+                min="2"
+                max="100"
+                step="1"
+                value="${this.manualHeightMm}"
+                aria-label="Tool thickness in millimeters"
+              />
+              <span class="field-meta">mm</span>
             </div>
           </div>
 
-          <div id="capture-photo-strip" class="capture-photo-strip" aria-label="Uploaded photo angles" style="display:none"></div>
+          <div id="capture-dims-readout" class="capture-dims-bar">
+            <span id="capture-dims-text">Upload 1–6 photos or an SVG outline</span>
+          </div>
+
+          <button id="btn-save-part-arrange" type="button" class="btn-step-next" disabled>
+            <span>Save Part &amp; Arrange</span>
+            ${ICONS.arrowRight}
+          </button>
         </div>
+      </div>
+
+      <div class="card-section" id="capture-library-card">
+        <div class="row-between">
+          <span class="field-label">Saved Parts</span>
+          <span id="capture-library-count" class="field-meta">0</span>
+        </div>
+        <div id="capture-library-list" class="capture-library-list"></div>
+      </div>
+    `;
+
+    this.container.innerHTML = `
+      <div class="capture-main">
+        <div class="capture-upload-bar" id="capture-dropzone" role="region" aria-label="Photo and SVG upload dropzone">
+          <div class="capture-upload-copy">
+            <strong>Add Tool Photos (1–6 angles)</strong>
+            <span>1 overhead + 2–3 tilted angles remove height parallax &amp; auto-measure depth.</span>
+          </div>
+          <div class="capture-upload-actions">
+            <button id="btn-add-photos" type="button" class="btn-export">
+              ${ICONS.camera}<span>Add Photos</span>
+            </button>
+            <button id="btn-import-svg" type="button" class="quiet-outline-btn" title="Import 1:1 SVG tool silhouette">
+              ${ICONS.upload}<span>Import SVG</span>
+            </button>
+            <button id="btn-clear-photos" type="button" class="quiet-outline-btn danger-outline" style="display:none" title="Clear uploaded photos">
+              ${ICONS.trash}<span>Clear</span>
+            </button>
+          </div>
+          <input id="input-capture-photos" type="file" accept="image/*" multiple style="display:none" />
+          <input id="input-capture-svg" type="file" accept=".svg,image/svg+xml" style="display:none" />
+        </div>
+
+        <div id="capture-alerts" class="capture-alerts" aria-live="polite"></div>
+
+        <div class="capture-canvas-frame" id="capture-canvas-frame">
+          <canvas id="capture-trace-canvas" aria-label="Rectified calibration mat and traced tool silhouette"></canvas>
+          <div id="capture-empty-overlay" class="capture-empty-overlay">
+            <div class="capture-empty-inner">
+              <div class="capture-empty-icon">${ICONS.camera}</div>
+              <h2>Trace Any Tool to 0.5 mm Accuracy</h2>
+              <p>Drop 1–6 photos of your tool on the printed calibration mat — or import an existing SVG outline — to generate a custom fitted Gridfinity pocket.</p>
+              <div class="capture-empty-steps">
+                <span><strong>1.</strong> Print Letter/A4 Mat at 100%</span>
+                <span><strong>2.</strong> Place tool inside dotted zone</span>
+                <span><strong>3.</strong> Snap 1 top + 2–3 tilted shots</span>
+              </div>
+            </div>
+          </div>
+          <div id="capture-processing-overlay" class="capture-processing-overlay" style="display:none">
+            <div class="capture-spinner" aria-hidden="true"></div>
+            <span id="capture-processing-label">Calibrating mat &amp; carving 3D silhouette…</span>
+          </div>
+        </div>
+
+        <div id="capture-photo-strip" class="capture-photo-strip" aria-label="Uploaded photo angles" style="display:none"></div>
       </div>
     `;
 
@@ -520,10 +559,10 @@ export class CutoutCaptureController {
   }
 
   private bindShellEvents(): void {
-    if (!this.container) return;
+    if (!this.container || !this.leftCard || !this.rightCard) return;
 
     // Mat paper size toggle
-    this.container.querySelectorAll<HTMLButtonElement>('[data-mat-size]').forEach((btn) => {
+    this.qAll<HTMLButtonElement>('[data-mat-size]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextSize = btn.dataset.matSize as CalibrationMatSize;
         if (nextSize === this.callbacks.getMatSize()) return;
@@ -536,7 +575,7 @@ export class CutoutCaptureController {
     });
 
     // Download 1:1 PDF
-    this.container.querySelector('#btn-download-mat-pdf')?.addEventListener('click', () => {
+    this.q('#btn-download-mat-pdf')?.addEventListener('click', () => {
       const matSize = this.callbacks.getMatSize();
       const bytes = generateCalibrationMatPdf(matSize);
       const filename = `gridfinity_calibration_mat_${matSize}.pdf`;
@@ -545,7 +584,7 @@ export class CutoutCaptureController {
     });
 
     // Print Now
-    this.container.querySelector('#btn-print-mat')?.addEventListener('click', () => {
+    this.q('#btn-print-mat')?.addEventListener('click', () => {
       const matSize = this.callbacks.getMatSize();
       const opened = openCalibrationMatPrintWindow(matSize);
       if (!opened) {
@@ -554,7 +593,7 @@ export class CutoutCaptureController {
     });
 
     // Download SVG
-    this.container.querySelector('#btn-download-mat-svg')?.addEventListener('click', () => {
+    this.q('#btn-download-mat-svg')?.addEventListener('click', () => {
       const matSize = this.callbacks.getMatSize();
       const svg = generateCalibrationMatSvg(matSize);
       const filename = `gridfinity_calibration_mat_${matSize}.svg`;
@@ -563,8 +602,8 @@ export class CutoutCaptureController {
     });
 
     // Scale check accordion
-    const scaleBtn = this.container.querySelector<HTMLButtonElement>('#btn-toggle-scale-check');
-    const scaleBody = this.container.querySelector<HTMLElement>('#capture-scale-check-body');
+    const scaleBtn = this.q<HTMLButtonElement>('#btn-toggle-scale-check');
+    const scaleBody = this.q<HTMLElement>('#capture-scale-check-body');
     scaleBtn?.addEventListener('click', () => {
       this.scaleCheckOpen = !this.scaleCheckOpen;
       scaleBtn.classList.toggle('open', this.scaleCheckOpen);
@@ -572,7 +611,7 @@ export class CutoutCaptureController {
       if (scaleBody) scaleBody.style.display = this.scaleCheckOpen ? 'flex' : 'none';
     });
 
-    const scaleInput = this.container.querySelector<HTMLInputElement>('#capture-scale-check-input');
+    const scaleInput = this.q<HTMLInputElement>('#capture-scale-check-input');
     scaleInput?.addEventListener('change', () => {
       const val = Number(scaleInput.value);
       if (!Number.isFinite(val) || val < 85 || val > 115) {
@@ -586,11 +625,11 @@ export class CutoutCaptureController {
     });
 
     // Photo & SVG inputs
-    const photoInput = this.container.querySelector<HTMLInputElement>('#input-capture-photos')!;
-    const svgInput = this.container.querySelector<HTMLInputElement>('#input-capture-svg')!;
-    this.container.querySelector('#btn-add-photos')?.addEventListener('click', () => photoInput.click());
-    this.container.querySelector('#btn-import-svg')?.addEventListener('click', () => svgInput.click());
-    this.container.querySelector('#btn-clear-photos')?.addEventListener('click', () => {
+    const photoInput = this.q<HTMLInputElement>('#input-capture-photos')!;
+    const svgInput = this.q<HTMLInputElement>('#input-capture-svg')!;
+    this.q('#btn-add-photos')?.addEventListener('click', () => photoInput.click());
+    this.q('#btn-import-svg')?.addEventListener('click', () => svgInput.click());
+    this.q('#btn-clear-photos')?.addEventListener('click', () => {
       this.clearTransientPhotos();
       this.callbacks.onNotice('Cleared captured photos');
     });
@@ -612,8 +651,8 @@ export class CutoutCaptureController {
 
     // Drag-and-drop on dropzone & canvas frame
     const dropTargets = [
-      this.container.querySelector<HTMLElement>('#capture-dropzone'),
-      this.container.querySelector<HTMLElement>('#capture-canvas-frame'),
+      this.q<HTMLElement>('#capture-dropzone'),
+      this.q<HTMLElement>('#capture-canvas-frame'),
     ];
     for (const target of dropTargets) {
       if (!target) continue;
@@ -633,16 +672,16 @@ export class CutoutCaptureController {
     }
 
     // Sliders (in-place updates, debounced CV re-run)
-    const sensSlider = this.container.querySelector<HTMLInputElement>('#capture-sensitivity')!;
-    const sensVal = this.container.querySelector<HTMLElement>('#capture-sensitivity-val')!;
+    const sensSlider = this.q<HTMLInputElement>('#capture-sensitivity')!;
+    const sensVal = this.q<HTMLElement>('#capture-sensitivity-val')!;
     sensSlider.addEventListener('input', () => {
       this.sensitivity = Number(sensSlider.value);
       sensVal.textContent = `${Math.round(this.sensitivity * 100)}%`;
       if (this.photos.length > 0) this.scheduleReconstruct(140);
     });
 
-    const shadowSlider = this.container.querySelector<HTMLInputElement>('#capture-shadow')!;
-    const shadowVal = this.container.querySelector<HTMLElement>('#capture-shadow-val')!;
+    const shadowSlider = this.q<HTMLInputElement>('#capture-shadow')!;
+    const shadowVal = this.q<HTMLElement>('#capture-shadow-val')!;
     shadowSlider.addEventListener('input', () => {
       this.shadowSuppression = Number(shadowSlider.value);
       shadowVal.textContent = `${Math.round(this.shadowSuppression * 100)}%`;
@@ -655,11 +694,11 @@ export class CutoutCaptureController {
       this.syncToolButtons();
       this.drawTraceCanvas();
     };
-    this.container.querySelector('#btn-tool-paint')?.addEventListener('click', () => setTool('paint'));
-    this.container.querySelector('#btn-tool-erase')?.addEventListener('click', () => setTool('erase'));
-    this.container.querySelector('#btn-tool-ruler')?.addEventListener('click', () => setTool('ruler'));
+    this.q('#btn-tool-paint')?.addEventListener('click', () => setTool('paint'));
+    this.q('#btn-tool-erase')?.addEventListener('click', () => setTool('erase'));
+    this.q('#btn-tool-ruler')?.addEventListener('click', () => setTool('ruler'));
 
-    this.container.querySelector('#btn-brush-undo')?.addEventListener('click', () => {
+    this.q('#btn-brush-undo')?.addEventListener('click', () => {
       if (this.brushUndoStack.length === 0) return;
       this.brushOverlay = this.brushUndoStack.pop()!;
       this.reextractPolygonFromMask();
@@ -667,16 +706,16 @@ export class CutoutCaptureController {
       this.drawTraceCanvas();
     });
 
-    const brushSizeSlider = this.container.querySelector<HTMLInputElement>('#capture-brush-size')!;
-    const brushSizeVal = this.container.querySelector<HTMLElement>('#capture-brush-size-val')!;
+    const brushSizeSlider = this.q<HTMLInputElement>('#capture-brush-size')!;
+    const brushSizeVal = this.q<HTMLElement>('#capture-brush-size-val')!;
     brushSizeSlider.addEventListener('input', () => {
       this.brushRadiusMm = Number(brushSizeSlider.value);
       brushSizeVal.textContent = `${this.brushRadiusMm.toFixed(1)} mm`;
     });
 
     // Ruler lock apply/reset
-    this.container.querySelector('#btn-ruler-apply')?.addEventListener('click', () => {
-      const input = this.container?.querySelector<HTMLInputElement>('#capture-ruler-input');
+    this.q('#btn-ruler-apply')?.addEventListener('click', () => {
+      const input = this.q<HTMLInputElement>('#capture-ruler-input');
       if (!input || !this.rulerStartMm || !this.rulerEndMm) {
         this.callbacks.onNotice('Drag across two points on the tool first');
         return;
@@ -697,23 +736,23 @@ export class CutoutCaptureController {
       this.callbacks.onNotice(`Ruler Lock applied (${targetMm.toFixed(1)} mm)`);
     });
 
-    this.container.querySelector('#btn-ruler-reset')?.addEventListener('click', () => {
+    this.q('#btn-ruler-reset')?.addEventListener('click', () => {
       this.rulerStartMm = null;
       this.rulerEndMm = null;
       this.rulerScaleMultiplier = 1.0;
-      const input = this.container?.querySelector<HTMLInputElement>('#capture-ruler-input');
+      const input = this.q<HTMLInputElement>('#capture-ruler-input');
       if (input) input.value = '';
       this.reextractPolygonFromMask();
       this.drawTraceCanvas();
     });
 
     // Part name & thickness
-    const nameInput = this.container.querySelector<HTMLInputElement>('#capture-part-name')!;
+    const nameInput = this.q<HTMLInputElement>('#capture-part-name')!;
     nameInput.addEventListener('input', () => {
       this.partName = nameInput.value;
     });
 
-    const heightInput = this.container.querySelector<HTMLInputElement>('#capture-part-height')!;
+    const heightInput = this.q<HTMLInputElement>('#capture-part-height')!;
     heightInput.addEventListener('input', () => {
       const v = Number(heightInput.value);
       if (Number.isFinite(v) && v >= 2 && v <= 120) {
@@ -728,12 +767,12 @@ export class CutoutCaptureController {
     });
 
     // Save Part & Arrange
-    this.container.querySelector('#btn-save-part-arrange')?.addEventListener('click', () => {
+    this.q('#btn-save-part-arrange')?.addEventListener('click', () => {
       this.saveCurrentPartAndArrange();
     });
 
     // Interactive Trace Canvas pointer events
-    const canvas = this.container.querySelector<HTMLCanvasElement>('#capture-trace-canvas')!;
+    const canvas = this.q<HTMLCanvasElement>('#capture-trace-canvas')!;
     canvas.addEventListener('pointerdown', (e) => this.handleCanvasPointerDown(e));
     canvas.addEventListener('pointermove', (e) => this.handleCanvasPointerMove(e));
     canvas.addEventListener('pointerup', (e) => this.handleCanvasPointerUp(e));
@@ -784,7 +823,7 @@ export class CutoutCaptureController {
     if (!this.partName.trim()) {
       const nextNum = this.callbacks.getPartLibrary().length + 1;
       this.partName = `Tool ${nextNum}`;
-      const nameInput = this.container?.querySelector<HTMLInputElement>('#capture-part-name');
+      const nameInput = this.q<HTMLInputElement>('#capture-part-name');
       if (nameInput) nameInput.value = this.partName;
     }
 
@@ -866,7 +905,7 @@ export class CutoutCaptureController {
 
       if (res.mode === 'multiview' && res.heightMm > 0 && !this.manualHeightEdited) {
         this.manualHeightMm = Math.round(res.heightMm * 10) / 10;
-        const hInput = this.container?.querySelector<HTMLInputElement>('#capture-part-height');
+        const hInput = this.q<HTMLInputElement>('#capture-part-height');
         if (hInput && document.activeElement !== hInput) {
           hInput.value = String(this.manualHeightMm);
         }
@@ -959,7 +998,7 @@ export class CutoutCaptureController {
   }
 
   private canvasEventToMatMm(e: PointerEvent): Point2D | null {
-    const canvas = this.container?.querySelector<HTMLCanvasElement>('#capture-trace-canvas');
+    const canvas = this.q<HTMLCanvasElement>('#capture-trace-canvas');
     if (!canvas || !this.result) return null;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -1076,7 +1115,7 @@ export class CutoutCaptureController {
   }
 
   private syncRulerHint(): void {
-    const hint = this.container?.querySelector<HTMLElement>('#capture-ruler-hint');
+    const hint = this.q<HTMLElement>('#capture-ruler-hint');
     if (!hint) return;
     if (this.rulerStartMm && this.rulerEndMm) {
       const span =
@@ -1090,19 +1129,19 @@ export class CutoutCaptureController {
   }
 
   private syncProcessingOverlay(visible: boolean): void {
-    const overlay = this.container?.querySelector<HTMLElement>('#capture-processing-overlay');
+    const overlay = this.q<HTMLElement>('#capture-processing-overlay');
     if (overlay) overlay.style.display = visible ? 'flex' : 'none';
   }
 
   private syncToolButtons(): void {
     if (!this.container) return;
-    const paintBtn = this.container.querySelector<HTMLButtonElement>('#btn-tool-paint');
-    const eraseBtn = this.container.querySelector<HTMLButtonElement>('#btn-tool-erase');
-    const rulerBtn = this.container.querySelector<HTMLButtonElement>('#btn-tool-ruler');
-    const undoBtn = this.container.querySelector<HTMLButtonElement>('#btn-brush-undo');
-    const brushSizeRow = this.container.querySelector<HTMLElement>('#capture-brush-size-row');
-    const rulerPanel = this.container.querySelector<HTMLElement>('#capture-ruler-panel');
-    const canvas = this.container.querySelector<HTMLCanvasElement>('#capture-trace-canvas');
+    const paintBtn = this.q<HTMLButtonElement>('#btn-tool-paint');
+    const eraseBtn = this.q<HTMLButtonElement>('#btn-tool-erase');
+    const rulerBtn = this.q<HTMLButtonElement>('#btn-tool-ruler');
+    const undoBtn = this.q<HTMLButtonElement>('#btn-brush-undo');
+    const brushSizeRow = this.q<HTMLElement>('#capture-brush-size-row');
+    const rulerPanel = this.q<HTMLElement>('#capture-ruler-panel');
+    const canvas = this.q<HTMLCanvasElement>('#capture-trace-canvas');
 
     const hasResult = Boolean(this.result && this.result.primaryRectifiedRgba);
     if (paintBtn) {
@@ -1139,17 +1178,18 @@ export class CutoutCaptureController {
 
   private syncDimensionsReadout(): void {
     if (!this.container) return;
-    const modeBadge = this.container.querySelector<HTMLElement>('#capture-mode-badge');
-    const dimsText = this.container.querySelector<HTMLElement>('#capture-dims-text');
-    const rmsText = this.container.querySelector<HTMLElement>('#capture-rms-text');
-    const saveBtn = this.container.querySelector<HTMLButtonElement>('#btn-save-part-arrange');
+    const modeBadge = this.q<HTMLElement>('#capture-mode-badge');
+    const dimsText = this.q<HTMLElement>('#capture-dims-text');
+    const rmsText = this.q<HTMLElement>('#capture-rms-text');
+    const saveBtn = this.q<HTMLButtonElement>('#btn-save-part-arrange');
 
     const hasPoly = this.currentPolygon.length >= 3 && this.result !== null;
     if (saveBtn) saveBtn.disabled = !hasPoly || this.isProcessing;
 
     if (!this.result) {
       if (modeBadge) {
-        modeBadge.textContent = 'Waiting for photo';
+        modeBadge.textContent = 'No photo';
+        modeBadge.title = 'Upload 1–6 photos to begin tracing';
         modeBadge.className = 'capture-badge';
       }
       if (dimsText) dimsText.textContent = 'Upload 1–6 photos or an SVG outline';
@@ -1159,10 +1199,12 @@ export class CutoutCaptureController {
 
     if (modeBadge) {
       if (this.result.mode === 'multiview') {
-        modeBadge.textContent = `3D Visual Hull · ${this.result.activeViewCount} views`;
+        modeBadge.textContent = `3D · ${this.result.activeViewCount} views`;
+        modeBadge.title = `3D Visual Hull (${this.result.activeViewCount} calibrated views)`;
         modeBadge.className = 'capture-badge is-3d';
       } else {
-        modeBadge.textContent = `2D Rectified · ${this.result.activeViewCount} view`;
+        modeBadge.textContent = `2D · ${this.result.activeViewCount} view`;
+        modeBadge.title = `2D Rectified (${this.result.activeViewCount} calibrated view)`;
         modeBadge.className = 'capture-badge is-2d';
       }
     }
@@ -1179,7 +1221,7 @@ export class CutoutCaptureController {
   }
 
   private syncAlerts(): void {
-    const mount = this.container?.querySelector<HTMLElement>('#capture-alerts');
+    const mount = this.q<HTMLElement>('#capture-alerts');
     if (!mount) return;
     const messages: Array<{ text: string; kind: 'warn' | 'err' }> = [];
     if (this.errorMessage) {
@@ -1209,8 +1251,8 @@ export class CutoutCaptureController {
   }
 
   private renderPhotoStrip(): void {
-    const strip = this.container?.querySelector<HTMLElement>('#capture-photo-strip');
-    const clearBtn = this.container?.querySelector<HTMLButtonElement>('#btn-clear-photos');
+    const strip = this.q<HTMLElement>('#capture-photo-strip');
+    const clearBtn = this.q<HTMLButtonElement>('#btn-clear-photos');
     if (!strip) return;
     if (clearBtn) clearBtn.style.display = this.photos.length > 0 ? '' : 'none';
 
@@ -1308,8 +1350,8 @@ export class CutoutCaptureController {
   }
 
   private renderPartLibraryList(): void {
-    const list = this.container?.querySelector<HTMLElement>('#capture-library-list');
-    const countEl = this.container?.querySelector<HTMLElement>('#capture-library-count');
+    const list = this.q<HTMLElement>('#capture-library-list');
+    const countEl = this.q<HTMLElement>('#capture-library-count');
     if (!list) return;
     const parts = this.callbacks.getPartLibrary();
     if (countEl) countEl.textContent = String(parts.length);
@@ -1355,7 +1397,7 @@ export class CutoutCaptureController {
 
   private syncAllUi(): void {
     if (!this.container) return;
-    const emptyOverlay = this.container.querySelector<HTMLElement>('#capture-empty-overlay');
+    const emptyOverlay = this.q<HTMLElement>('#capture-empty-overlay');
     const hasBg = Boolean(this.result && this.result.primaryRectifiedRgba);
     if (emptyOverlay) {
       emptyOverlay.style.display = hasBg || this.isProcessing ? 'none' : 'flex';
@@ -1369,7 +1411,7 @@ export class CutoutCaptureController {
   }
 
   private drawTraceCanvas(): void {
-    const canvas = this.container?.querySelector<HTMLCanvasElement>('#capture-trace-canvas');
+    const canvas = this.q<HTMLCanvasElement>('#capture-trace-canvas');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
