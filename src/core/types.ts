@@ -4,7 +4,7 @@ export type WorkflowStep = 'plan' | 'configure' | 'export';
 
 export type CutoutWorkflowStep = 'capture' | 'arrange' | 'preview';
 
-export type CalibrationMatSize = 'letter' | 'a4' | 'legal' | 'tabloid' | 'a3' | 'a2';
+export type CalibrationMatSize = 'letter';
 
 export type Point2D = [number, number];
 

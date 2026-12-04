@@ -1,5 +1,4 @@
 import {
-  CALIBRATION_MAT_PRESETS,
   generateCalibrationMatPdf,
   generateCalibrationMatSvg,
   getCalibrationMatSpec,
@@ -309,15 +308,11 @@ export class CutoutCaptureController {
     if (!this.mounted || !this.container) return;
     const matSize = this.callbacks.getMatSize();
     const spec = getCalibrationMatSpec(matSize);
-    const sizeSelect = this.q<HTMLSelectElement>('#capture-mat-size');
-    if (sizeSelect && sizeSelect.value !== matSize) {
-      sizeSelect.value = matSize;
-    }
     const areaBadge = this.q<HTMLElement>('#capture-mat-area-badge');
     if (areaBadge) {
       const capW = Math.round(spec.captureMaxX - spec.captureMinX);
       const capH = Math.round(spec.captureMaxY - spec.captureMinY);
-      areaBadge.textContent = `${capW}×${capH} mm`;
+      areaBadge.textContent = `Letter · ${capW}×${capH} mm`;
     }
 
     const scaleInput = this.q<HTMLInputElement>('#capture-scale-check-input');
@@ -340,22 +335,15 @@ export class CutoutCaptureController {
     const capW = Math.round(spec.captureMaxX - spec.captureMinX);
     const capH = Math.round(spec.captureMaxY - spec.captureMinY);
     const scaleFactor = this.callbacks.getMatScaleFactor();
-    const matOptionsHtml = CALIBRATION_MAT_PRESETS.map(
-      (p) =>
-        `<option value="${p.size}"${p.size === matSize ? ' selected' : ''}>${escapeHtml(p.selectLabel)}</option>`,
-    ).join('');
 
     this.leftCard.innerHTML = `
       <div class="card-section">
         <div class="row-between">
-          <label class="field-label" for="capture-mat-size">Calibration Mat</label>
-          <span id="capture-mat-area-badge" class="field-meta" title="Usable capture zone inside the 12 perimeter markers">${capW}×${capH} mm</span>
+          <span class="field-label">Calibration Mat</span>
+          <span id="capture-mat-area-badge" class="field-meta" title="US Letter (8.5×11″) usable capture zone inside the 12 perimeter markers">Letter · ${capW}×${capH} mm</span>
         </div>
-        <select id="capture-mat-size" class="studio-select" aria-label="Calibration mat paper size">
-          ${matOptionsHtml}
-        </select>
-        <p class="muted-helper" style="margin-top:6px;">
-          Print at <strong>100% / Actual Size</strong>. Pick a larger sheet for bigger tools, then snap <strong>1 top + 2–3 tilted shots</strong>.
+        <p class="muted-helper" style="margin-top:4px;">
+          Print on <strong>US Letter (8.5×11″)</strong> at <strong>100% / Actual Size</strong>, then snap <strong>1 top + 2–3 tilted shots</strong>.
         </p>
         <div class="capture-mat-actions">
           <button id="btn-download-mat-pdf" type="button" class="btn-export full-w capture-mat-btn-main">
@@ -545,7 +533,7 @@ export class CutoutCaptureController {
               <h2>Trace Any Tool to 0.5 mm Accuracy</h2>
               <p>Drop 1–6 photos of your tool on the printed calibration mat — or import an existing SVG outline — to generate a custom fitted Gridfinity pocket.</p>
               <div class="capture-empty-steps">
-                <span><strong>1.</strong> Print Mat at 100% (Letter–A2)</span>
+                <span><strong>1.</strong> Print Letter Mat at 100%</span>
                 <span><strong>2.</strong> Place tool inside dotted zone</span>
                 <span><strong>3.</strong> Snap 1 top + 2–3 tilted shots</span>
               </div>
@@ -566,18 +554,6 @@ export class CutoutCaptureController {
 
   private bindShellEvents(): void {
     if (!this.container || !this.leftCard || !this.rightCard) return;
-
-    // Mat paper size dropdown
-    const sizeSelect = this.q<HTMLSelectElement>('#capture-mat-size');
-    sizeSelect?.addEventListener('change', () => {
-      const nextSize = sizeSelect.value as CalibrationMatSize;
-      if (nextSize === this.callbacks.getMatSize()) return;
-      this.callbacks.onSetMatSize(nextSize);
-      this.syncExternalState();
-      if (this.photos.length > 0) {
-        this.scheduleReconstruct(0);
-      }
-    });
 
     // Download 1:1 PDF
     this.q('#btn-download-mat-pdf')?.addEventListener('click', () => {

@@ -250,7 +250,7 @@ describe('Project State Sanitizer', () => {
     const clean = sanitizeProjectState({
       mode: 'cutout',
       cutoutStep: 'invalid-step',
-      calibrationMatSize: 'a4',
+      calibrationMatSize: 'legal',
       matScaleFactor: 99,
       showGhostParts: false,
       partLibrary: [
@@ -301,15 +301,15 @@ describe('Project State Sanitizer', () => {
 
     expect(clean.mode).toBe('cutout');
     expect(clean.cutoutStep).toBe('capture');
-    expect(clean.calibrationMatSize).toBe('a4');
+    expect(clean.calibrationMatSize).toBe('letter');
     expect(clean.matScaleFactor).toBe(1.15);
     expect(clean.showGhostParts).toBe(false);
 
-    // All 6 supported paper sizes survive sanitization; invalid strings fall back to 'letter'
-    for (const sz of ['letter', 'a4', 'legal', 'tabloid', 'a3', 'a2'] as const) {
-      expect(sanitizeProjectState({ calibrationMatSize: sz }).calibrationMatSize).toBe(sz);
+    // US Letter survives sanitization; any legacy paper sizes normalize gracefully to 'letter'
+    expect(sanitizeProjectState({ calibrationMatSize: 'letter' }).calibrationMatSize).toBe('letter');
+    for (const legacy of ['legal', 'tabloid', 'a4', 'a3', 'a2', 'poster-99']) {
+      expect(sanitizeProjectState({ calibrationMatSize: legacy }).calibrationMatSize).toBe('letter');
     }
-    expect(sanitizeProjectState({ calibrationMatSize: 'poster-99' }).calibrationMatSize).toBe('letter');
 
     // Invalid <3-vertex part dropped, valid part clamped & capped <= 200 vertices
     expect(clean.partLibrary).toHaveLength(1);

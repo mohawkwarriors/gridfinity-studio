@@ -48,8 +48,8 @@ export const CALIBRATION_MAT_PRESETS: readonly CalibrationMatPreset[] = [
   {
     size: 'letter',
     shortLabel: 'Letter',
-    selectLabel: 'US Letter (8.5×11″)',
-    label: 'US Letter (215.9 × 279.4 mm)',
+    selectLabel: 'Letter (8.5×11″)',
+    label: 'US Letter 8.5×11″ (215.9 × 279.4 mm)',
     widthMm: 215.9,
     heightMm: 279.4,
     marginMm: 10.0,
@@ -59,81 +59,6 @@ export const CALIBRATION_MAT_PRESETS: readonly CalibrationMatPreset[] = [
     latticeDotSizeMm: 1.05,
     recommendedStepMm: 0.5,
     cssPageSize: 'letter portrait',
-  },
-  {
-    size: 'a4',
-    shortLabel: 'A4',
-    selectLabel: 'A4 (210×297 mm)',
-    label: 'A4 (210 × 297 mm)',
-    widthMm: 210.0,
-    heightMm: 297.0,
-    marginMm: 10.0,
-    markerSizeMm: 16.0,
-    quietZoneMm: 4.0,
-    latticePitchMm: 3.0,
-    latticeDotSizeMm: 1.05,
-    recommendedStepMm: 0.5,
-    cssPageSize: 'A4 portrait',
-  },
-  {
-    size: 'legal',
-    shortLabel: 'Legal',
-    selectLabel: 'US Legal (8.5×14″)',
-    label: 'US Legal (215.9 × 355.6 mm)',
-    widthMm: 215.9,
-    heightMm: 355.6,
-    marginMm: 10.0,
-    markerSizeMm: 16.0,
-    quietZoneMm: 4.0,
-    latticePitchMm: 3.0,
-    latticeDotSizeMm: 1.05,
-    recommendedStepMm: 0.5,
-    cssPageSize: 'legal portrait',
-  },
-  {
-    size: 'tabloid',
-    shortLabel: 'Tabloid',
-    selectLabel: 'Tabloid (11×17″) — Large',
-    label: 'Tabloid 11×17″ (279.4 × 431.8 mm)',
-    widthMm: 279.4,
-    heightMm: 431.8,
-    marginMm: 12.0,
-    markerSizeMm: 20.0,
-    quietZoneMm: 4.5,
-    latticePitchMm: 4.0,
-    latticeDotSizeMm: 1.4,
-    recommendedStepMm: 0.5,
-    cssPageSize: '11in 17in',
-  },
-  {
-    size: 'a3',
-    shortLabel: 'A3',
-    selectLabel: 'A3 (297×420 mm) — Large',
-    label: 'A3 (297 × 420 mm)',
-    widthMm: 297.0,
-    heightMm: 420.0,
-    marginMm: 12.0,
-    markerSizeMm: 20.0,
-    quietZoneMm: 4.5,
-    latticePitchMm: 4.0,
-    latticeDotSizeMm: 1.4,
-    recommendedStepMm: 0.5,
-    cssPageSize: 'A3 portrait',
-  },
-  {
-    size: 'a2',
-    shortLabel: 'A2',
-    selectLabel: 'A2 (420×594 mm) — XL',
-    label: 'A2 (420 × 594 mm)',
-    widthMm: 420.0,
-    heightMm: 594.0,
-    marginMm: 14.0,
-    markerSizeMm: 26.0,
-    quietZoneMm: 5.0,
-    latticePitchMm: 5.5,
-    latticeDotSizeMm: 1.9,
-    recommendedStepMm: 0.75,
-    cssPageSize: 'A2 portrait',
   },
 ] as const;
 
@@ -148,7 +73,7 @@ export interface CalibrationMatSpec {
   quietZoneMm: number;
   /** Y coordinate (bottom edge, mm from page bottom) of the 100.0 mm verification bar */
   verificationBarY: number;
-  /** Recommended coarse rectification step (0.5 mm up to A3/Tabloid, 0.75 mm for XL A2) */
+  /** Recommended coarse rectification step (0.5 mm for US Letter) */
   recommendedStepMm: number;
   cssPageSize: string;
   /** Inner capture zone bounds in right-handed Y-up world mm */
@@ -201,7 +126,7 @@ export function getMarkerCellBit(code: number, row: number, col: number): 0 | 1 
 
 /**
  * Builds the exact right-handed Cartesian Y-up specification (`+X` right, `+Y` up, `+Z` up)
- * for any supported calibration mat paper size (`letter`, `a4`, `legal`, `tabloid`, `a3`, `a2`).
+ * for the US Letter calibration mat (`letter`).
  */
 export function getCalibrationMatSpec(size: CalibrationMatSize): CalibrationMatSpec {
   const preset =
@@ -259,9 +184,9 @@ export function getCalibrationMatSpec(size: CalibrationMatSize): CalibrationMatS
   }));
 
   const sideInset = marginMm + markerSizeMm + quietZoneMm;
-  const barGapBelow = markerSizeMm >= 24 ? 3.5 : 3.0;
-  const barBandHeight = markerSizeMm >= 24 ? 7.5 : markerSizeMm >= 20 ? 6.5 : 6.0;
-  const verificationBarY = marginMm + markerSizeMm + barGapBelow; // 29.0 mm on Letter/A4/Legal
+  const barGapBelow = 3.0;
+  const barBandHeight = markerSizeMm >= 20 ? 6.5 : 6.0;
+  const verificationBarY = marginMm + markerSizeMm + barGapBelow; // 29.0 mm on Letter/Legal, 35.0 mm on Tabloid
 
   return {
     size: preset.size,
@@ -277,7 +202,7 @@ export function getCalibrationMatSpec(size: CalibrationMatSize): CalibrationMatS
     cssPageSize,
     captureMinX: sideInset,
     captureMaxX: widthMm - sideInset,
-    captureMinY: verificationBarY + barBandHeight, // 35.0 mm on Letter/A4/Legal
+    captureMinY: verificationBarY + barBandHeight, // 35.0 mm on Letter/Legal, 41.5 mm on Tabloid
     captureMaxY: heightMm - sideInset,
     latticePitchMm,
     latticeDotSizeMm,
@@ -376,8 +301,8 @@ export function buildReferenceMatGrid(
     }
   }
 
-  // Gaussian-like PSF smoothing ([1,2,1]/4 separable): 1 pass for Letter/A4/Legal, 2 passes for
-  // wider sheets (Tabloid/A3/A2) where the camera stands farther back so PSF is wider in world mm
+  // Gaussian-like PSF smoothing ([1,2,1]/4 separable): 1 pass for Letter/Legal, 2 passes for
+  // wider Tabloid (11×17″) sheets where the camera stands farther back so PSF is wider in world mm
   const blurPasses = spec.markerSizeMm >= 20 ? 2 : 1;
   let src = raw;
   let dst = new Float32Array(width * height);
@@ -434,7 +359,7 @@ function getHeaderLayout(spec: CalibrationMatSpec): {
 } {
   const midCx = spec.widthMm / 2;
   const topCy = spec.heightMm - spec.marginMm - spec.markerSizeMm * 0.5;
-  const fontScale = spec.markerSizeMm >= 24 ? 1.35 : spec.markerSizeMm >= 20 ? 1.15 : 1.0;
+  const fontScale = spec.markerSizeMm >= 20 ? 1.15 : 1.0;
   return {
     leftBayX: spec.captureMinX + 0.5,
     rightBayX: midCx + spec.markerSizeMm * 0.5 + spec.quietZoneMm + 0.5,
@@ -447,7 +372,7 @@ function getHeaderLayout(spec: CalibrationMatSpec): {
 /**
  * Generates an exact 1:1 scale Vector PDF (`Uint8Array`) of the calibration mat using zero
  * runtime dependencies. Opens cleanly in macOS Preview, Acrobat, Chrome, Safari, and Edge
- * with exact MediaBox dimensions for Letter, A4, Legal, Tabloid (11×17″), A3, or A2.
+ * with exact MediaBox dimensions for US Letter (8.5×11″), Legal (8.5×14″), or Tabloid (11×17″).
  */
 export function generateCalibrationMatPdf(size: CalibrationMatSize): Uint8Array {
   const spec = getCalibrationMatSpec(size);

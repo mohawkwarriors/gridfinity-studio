@@ -260,7 +260,7 @@ describe('Calibration Mat, Fiducial Detector & Multi-View Visual Hull Metrology'
       }
     }
 
-    // Verify exact 1:1 MediaBox, WinAnsi ASCII text, and zero marker overlap across ALL 6 paper sizes
+    // Verify exact 1:1 MediaBox, WinAnsi ASCII text, and zero marker overlap for US Letter
     for (const preset of CALIBRATION_MAT_PRESETS) {
       const spec = getCalibrationMatSpec(preset.size);
       const wPt = Number((spec.widthMm * MM_TO_PT).toFixed(3));
@@ -476,94 +476,4 @@ describe('Calibration Mat, Fiducial Detector & Multi-View Visual Hull Metrology'
     });
     expect(Math.abs(recon3.heightMm - 18)).toBeLessThan(3.0);
   });
-
-  it('accurately calibrates and reconstructs a large tool on a Tabloid (11x17") mat', () => {
-    // Large 140 × 240 × 24 mm tool on Tabloid (279.4 × 431.8 mm, 20 mm markers, 0.5 mm step)
-    const tabSpec = getCalibrationMatSpec('tabloid');
-    const tMidX = tabSpec.widthMm * 0.5;
-    const tMidY = tabSpec.heightMm * 0.5;
-    const tabTool: SyntheticBox3D[] = [
-      {
-        minX: tMidX - 70,
-        maxX: tMidX + 70,
-        minY: tMidY - 120,
-        maxY: tMidY + 120,
-        minZ: 0,
-        maxZ: 24,
-        rgb: [46, 108, 162],
-      },
-    ];
-    const tTarget: [number, number, number] = [tMidX, tMidY, 10];
-    const tabPhotos = (
-      [
-        [tMidX, tMidY, 640],
-        [tMidX, tMidY - 360, 560],
-        [tMidX + 330, tMidY + 210, 560],
-        [tMidX - 330, tMidY + 210, 560],
-      ] as Array<[number, number, number]>
-    ).map((cp) =>
-      renderSyntheticPhoto(tabSpec, tabTool, cp, tTarget, 1000, 750, 850, {
-        castShadow: true,
-        lampGradient: true,
-        psfBlur: true,
-        noiseAmp: 3,
-      }),
-    );
-
-    const reconTab = reconstructPartFromViews(tabPhotos, tabSpec, {
-      sensitivity: 0.5,
-      shadowSuppression: 0.65,
-      matScaleFactor: 1.0,
-    });
-    expect(reconTab.mode).toBe('multiview');
-    expect(reconTab.stepMm).toBe(0.5);
-    expect(Math.abs(reconTab.widthMm - 140)).toBeLessThan(2.5);
-    expect(Math.abs(reconTab.depthMm - 240)).toBeLessThan(2.5);
-    expect(Math.abs(reconTab.heightMm - 24)).toBeLessThan(3.0);
-  }, 15_000);
-
-  it('accurately calibrates and reconstructs an XL tool on an A2 (420x594 mm) mat', () => {
-    // XL 220 × 320 × 28 mm tool on A2 (420 × 594 mm, 26 mm markers, adaptive 0.75 mm step)
-    const a2Spec = getCalibrationMatSpec('a2');
-    const aMidX = a2Spec.widthMm * 0.5;
-    const aMidY = a2Spec.heightMm * 0.5;
-    const a2Tool: SyntheticBox3D[] = [
-      {
-        minX: aMidX - 110,
-        maxX: aMidX + 110,
-        minY: aMidY - 160,
-        maxY: aMidY + 160,
-        minZ: 0,
-        maxZ: 28,
-        rgb: [198, 92, 42],
-      },
-    ];
-    const aTarget: [number, number, number] = [aMidX, aMidY, 12];
-    const a2Photos = (
-      [
-        [aMidX, aMidY, 900],
-        [aMidX, aMidY - 490, 780],
-        [aMidX + 460, aMidY + 300, 780],
-        [aMidX - 460, aMidY + 300, 780],
-      ] as Array<[number, number, number]>
-    ).map((cp) =>
-      renderSyntheticPhoto(a2Spec, a2Tool, cp, aTarget, 1000, 750, 850, {
-        castShadow: true,
-        lampGradient: true,
-        psfBlur: true,
-        noiseAmp: 3,
-      }),
-    );
-
-    const reconA2 = reconstructPartFromViews(a2Photos, a2Spec, {
-      sensitivity: 0.5,
-      shadowSuppression: 0.65,
-      matScaleFactor: 1.0,
-    });
-    expect(reconA2.mode).toBe('multiview');
-    expect(reconA2.stepMm).toBe(0.75);
-    expect(Math.abs(reconA2.widthMm - 220)).toBeLessThan(3.0);
-    expect(Math.abs(reconA2.depthMm - 320)).toBeLessThan(3.0);
-    expect(Math.abs(reconA2.heightMm - 28)).toBeLessThan(3.5);
-  }, 15_000);
 });

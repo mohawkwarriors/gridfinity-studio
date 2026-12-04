@@ -498,12 +498,7 @@ export function sanitizeProjectState(raw: unknown): ProjectState {
     obj.autofillStrategy === 'large' || obj.autofillStrategy === 'compact'
       ? obj.autofillStrategy
       : 'balanced';
-  const validMatSizes: readonly CalibrationMatSize[] = ['letter', 'a4', 'legal', 'tabloid', 'a3', 'a2'];
-  const calibrationMatSize: CalibrationMatSize =
-    typeof obj.calibrationMatSize === 'string' &&
-    (validMatSizes as readonly string[]).includes(obj.calibrationMatSize)
-      ? (obj.calibrationMatSize as CalibrationMatSize)
-      : 'letter';
+  const calibrationMatSize: CalibrationMatSize = 'letter';
   const rawScale = Number(obj.matScaleFactor);
   const matScaleFactor =
     Number.isFinite(rawScale) && rawScale > 0
